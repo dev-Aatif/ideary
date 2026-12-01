@@ -1,0 +1,30 @@
+# Gradle & Build
+.gradle/
+build/
+**/build/
+.kotlin/
+.cxx/
+.externalNativeBuild/
+/captures
+
+# Local & IDE
+local.properties
+.idea/
+*.iml
+.navigation/
+.DS_Store
+*.hprof
+*.orig
+
+# Android Packages
+*.apk
+*.aab
+
+# Release keystores and signing credentials
+*.jks
+*.keystore
+*.key
+signing.properties
+
+# Agent & Tooling Scratch
+.agents/
