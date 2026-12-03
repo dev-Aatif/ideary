@@ -1,0 +1,6 @@
+# Copy this file to signing.properties (gitignored) and fill in your release keystore details.
+# Alternatively, set IDEARY_KEYSTORE_PATH, IDEARY_KEYSTORE_PASSWORD, IDEARY_KEY_ALIAS, IDEARY_KEY_PASSWORD.
+storeFile=ideary-release.jks
+storePassword=CHANGE_ME
+keyAlias=ideary
+keyPassword=CHANGE_ME

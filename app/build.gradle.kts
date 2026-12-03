@@ -1,8 +1,17 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.ksp)
+}
+
+val signingPropertiesFile = rootProject.file("signing.properties")
+val signingProperties = Properties().apply {
+    if (signingPropertiesFile.exists()) {
+        signingPropertiesFile.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -22,10 +31,38 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val storePath = signingProperties.getProperty("storeFile")
+                ?: System.getenv("IDEARY_KEYSTORE_PATH")
+            val storePass = signingProperties.getProperty("storePassword")
+                ?: System.getenv("IDEARY_KEYSTORE_PASSWORD")
+            val alias = signingProperties.getProperty("keyAlias")
+                ?: System.getenv("IDEARY_KEY_ALIAS")
+            val keyPass = signingProperties.getProperty("keyPassword")
+                ?: System.getenv("IDEARY_KEY_PASSWORD")
+
+            if (!storePath.isNullOrBlank() &&
+                !storePass.isNullOrBlank() &&
+                !alias.isNullOrBlank() &&
+                !keyPass.isNullOrBlank()
+            ) {
+                storeFile = rootProject.file(storePath)
+                storePassword = storePass
+                keyAlias = alias
+                keyPassword = keyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            val releaseSigning = signingConfigs.getByName("release")
+            if (releaseSigning.storeFile?.exists() == true) {
+                signingConfig = releaseSigning
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
