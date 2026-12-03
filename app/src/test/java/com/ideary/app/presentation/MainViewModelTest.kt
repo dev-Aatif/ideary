@@ -564,6 +564,179 @@ class MainViewModelTest {
         assertEquals(17, state.characterCount)
         assertTrue(state.isInputValid)
     }
+
+    @Test
+    fun onIntent_updateInput_appliesSynchronouslyInOrder() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val viewModel = createViewModel(
+            testScope = backgroundScope,
+            dispatcher = dispatcher
+        )
+
+        viewModel.onIntent(MainUiIntent.UpdateInput("a"))
+        viewModel.onIntent(MainUiIntent.UpdateInput("ab"))
+        viewModel.onIntent(MainUiIntent.UpdateInput("abc"))
+
+        // Even before advancing the IO dispatcher, synchronous input state reflects latest keystroke.
+        val state = viewModel.uiState.value
+        assertEquals("abc", state.inputText)
+        assertEquals(3, state.characterCount)
+        assertTrue(state.isInputValid)
+    }
+
+    @Test
+    fun onIntent_rapidDoubleSubmit_createsOnlySingleNote() = runTest {
+        val noteRepo = TestNoteRepository()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val viewModel = createViewModel(
+            noteRepo = noteRepo,
+            testScope = backgroundScope,
+            dispatcher = dispatcher
+        )
+
+        viewModel.onIntent(MainUiIntent.UpdateInput("Unique thought"))
+        viewModel.onIntent(MainUiIntent.SubmitNote)
+        viewModel.onIntent(MainUiIntent.SubmitNote)
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(1, state.notes.size)
+        assertEquals("Unique thought", state.notes.first().content)
+        assertEquals("", state.inputText)
+    }
+
+    @Test
+    fun submitNote_repositoryFailure_restoresDraftAndShowsError() = runTest {
+        val noteRepo = TestNoteRepository(failCreate = true)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val viewModel = createViewModel(
+            noteRepo = noteRepo,
+            testScope = backgroundScope,
+            dispatcher = dispatcher
+        )
+
+        viewModel.dispatch(MainUiIntent.UpdateInput("Keep me safe"))
+        viewModel.dispatch(MainUiIntent.SubmitNote)
+
+        val state = viewModel.uiState.value
+        assertTrue(state.notes.isEmpty())
+        assertEquals("Keep me safe", state.inputText)
+        assertTrue(state.isInputValid)
+        assertEquals("Failed to save idea", state.userMessage)
+    }
+
+    @Test
+    fun deleteAndTogglePin_repositoryFailure_surfacesErrorMessage() = runTest {
+        val noteRepo = TestNoteRepository(
+            initialNotes = listOf(Note(id = 1L, content = "Existing", createdAt = 1000L)),
+            failToggle = true,
+            failDelete = true
+        )
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val viewModel = createViewModel(
+            noteRepo = noteRepo,
+            testScope = backgroundScope,
+            dispatcher = dispatcher
+        )
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+
+        val existing = viewModel.uiState.value.notes.first()
+        viewModel.dispatch(MainUiIntent.TogglePin(existing.id))
+        assertEquals("Failed to update pin", viewModel.uiState.value.userMessage)
+        assertFalse(viewModel.uiState.value.notes.first().isPinned)
+
+        viewModel.dispatch(MainUiIntent.DeleteNote(existing))
+        assertEquals("Failed to delete idea", viewModel.uiState.value.userMessage)
+        assertEquals(1, viewModel.uiState.value.notes.size)
+    }
+
+    @Test
+    fun repeatedMessages_incrementMessageIdAndTrackUndoableNote() = runTest {
+        val note1 = Note(id = 1L, content = "First", createdAt = 1000L)
+        val note2 = Note(id = 2L, content = "Second", createdAt = 2000L)
+        val noteRepo = TestNoteRepository(initialNotes = listOf(note1, note2))
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val viewModel = createViewModel(
+            noteRepo = noteRepo,
+            testScope = backgroundScope,
+            dispatcher = dispatcher
+        )
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+
+        viewModel.dispatch(MainUiIntent.CopyNote(note1))
+        val firstCopyId = viewModel.uiState.value.messageId
+        assertNull(viewModel.uiState.value.undoableNote)
+
+        viewModel.dispatch(MainUiIntent.CopyNote(note2))
+        val secondCopyId = viewModel.uiState.value.messageId
+        assertTrue("Repeated identical copy must increment messageId", secondCopyId > firstCopyId)
+
+        viewModel.dispatch(MainUiIntent.DeleteNote(note1))
+        val firstDeleteId = viewModel.uiState.value.messageId
+        assertTrue(firstDeleteId > secondCopyId)
+        assertEquals(note1, viewModel.uiState.value.undoableNote)
+
+        viewModel.dispatch(MainUiIntent.DeleteNote(note2))
+        val secondDeleteId = viewModel.uiState.value.messageId
+        assertTrue("Repeated delete must increment messageId", secondDeleteId > firstDeleteId)
+        assertEquals(note2, viewModel.uiState.value.undoableNote)
+
+        viewModel.dispatch(MainUiIntent.ClearMessage)
+        assertNull(viewModel.uiState.value.userMessage)
+        assertNull(viewModel.uiState.value.undoableNote)
+    }
+
+    @Test
+    fun updateNote_validEdit_updatesStreamAndDetailNote() = runTest {
+        val noteRepo = TestNoteRepository(
+            initialNotes = listOf(Note(id = 1L, content = "Old text", createdAt = 1000L, isPinned = true))
+        )
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val viewModel = createViewModel(
+            noteRepo = noteRepo,
+            testScope = backgroundScope,
+            dispatcher = dispatcher
+        )
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+
+        val original = viewModel.uiState.value.notes.first()
+        viewModel.dispatch(MainUiIntent.OpenNoteDetail(original))
+        viewModel.dispatch(MainUiIntent.UpdateNote(original.id, "Updated text"))
+
+        val state = viewModel.uiState.value
+        assertEquals("Updated text", state.notes.first().content)
+        assertEquals("Updated text", state.activeDetailNote?.content)
+        assertEquals("Idea updated", state.userMessage)
+    }
+
+    @Test
+    fun searchAndScrollToTop_updatesStateDeterministically() = runTest {
+        val noteRepo = TestNoteRepository()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val viewModel = createViewModel(
+            noteRepo = noteRepo,
+            testScope = backgroundScope,
+            dispatcher = dispatcher
+        )
+
+        val initialScrollCount = viewModel.uiState.value.scrollToTopEvent
+        viewModel.dispatch(MainUiIntent.UpdateInput("New idea"))
+        viewModel.dispatch(MainUiIntent.SubmitNote)
+        assertTrue(viewModel.uiState.value.scrollToTopEvent > initialScrollCount)
+
+        viewModel.onIntent(MainUiIntent.SetSearchActive(true))
+        viewModel.onIntent(MainUiIntent.UpdateSearchQuery("New"))
+        assertTrue(viewModel.uiState.value.isSearchActive)
+        assertEquals("New", viewModel.uiState.value.searchQuery)
+
+        viewModel.onIntent(MainUiIntent.SetSearchActive(false))
+        assertFalse(viewModel.uiState.value.isSearchActive)
+        assertEquals("", viewModel.uiState.value.searchQuery)
+    }
 }
 
 // =========================================================================================
@@ -571,7 +744,10 @@ class MainViewModelTest {
 // =========================================================================================
 
 private class TestNoteRepository(
-    initialNotes: List<Note> = emptyList()
+    initialNotes: List<Note> = emptyList(),
+    private val failCreate: Boolean = false,
+    private val failToggle: Boolean = false,
+    private val failDelete: Boolean = false
 ) : NoteRepository {
 
     private val _notesFlow = MutableStateFlow(sortNotes(initialNotes))
@@ -590,6 +766,9 @@ private class TestNoteRepository(
     override suspend fun getNoteById(id: Long): Note? = _notesFlow.value.find { it.id == id }
 
     override suspend fun createNote(content: String): Result<Note> {
+        if (failCreate) {
+            return Result.failure(IllegalStateException("Simulated insert failure"))
+        }
         if (content.isBlank()) {
             return Result.failure(IllegalArgumentException("Note content cannot be blank"))
         }
@@ -606,7 +785,22 @@ private class TestNoteRepository(
         return Result.success(note)
     }
 
+    override suspend fun updateNote(id: Long, content: String): Result<Note> {
+        if (content.isBlank() || content.length > 300) {
+            return Result.failure(IllegalArgumentException("Invalid updated content"))
+        }
+        val currentList = _notesFlow.value
+        val existing = currentList.find { it.id == id }
+            ?: return Result.failure(NoSuchElementException("Note with id $id not found"))
+        val updated = existing.copy(content = content)
+        _notesFlow.value = sortNotes(currentList.map { if (it.id == id) updated else it })
+        return Result.success(updated)
+    }
+
     override suspend fun togglePin(id: Long): Result<Unit> {
+        if (failToggle) {
+            return Result.failure(IllegalStateException("Simulated toggle failure"))
+        }
         val currentList = _notesFlow.value
         val target = currentList.find { it.id == id }
             ?: return Result.failure(NoSuchElementException("Note with id $id not found"))
@@ -619,6 +813,9 @@ private class TestNoteRepository(
     }
 
     override suspend fun deleteNote(id: Long): Result<Unit> {
+        if (failDelete) {
+            return Result.failure(IllegalStateException("Simulated delete failure"))
+        }
         val currentList = _notesFlow.value
         val target = currentList.find { it.id == id }
             ?: return Result.failure(NoSuchElementException("Note with id $id not found"))

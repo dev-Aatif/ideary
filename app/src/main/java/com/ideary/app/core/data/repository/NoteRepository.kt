@@ -33,6 +33,16 @@ interface NoteRepository {
     suspend fun createNote(content: String): Result<Note>
 
     /**
+     * Validates and updates the text content of an existing note while preserving its timestamp and pin state.
+     *
+     * @param id Note identifier.
+     * @param content Updated raw text input.
+     * @return [Result.success] with the updated [Note], or [Result.failure] if invalid or not found.
+     */
+    suspend fun updateNote(id: Long, content: String): Result<Note> =
+        Result.failure(UnsupportedOperationException("updateNote not implemented"))
+
+    /**
      * Toggles the pinned state of a note.
      *
      * @param id Note identifier.

@@ -32,7 +32,6 @@ abstract class IdearyDatabase : RoomDatabase() {
                     IdearyDatabase::class.java,
                     DATABASE_NAME
                 )
-                .fallbackToDestructiveMigration()
                 .build()
                 .also { INSTANCE = it }
             }

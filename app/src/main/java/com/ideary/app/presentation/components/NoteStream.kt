@@ -9,17 +9,24 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.ideary.app.R
 import com.ideary.app.core.model.Note
 import com.ideary.app.presentation.theme.IdearyTheme
 
@@ -35,7 +42,6 @@ import com.ideary.app.presentation.theme.IdearyTheme
  * @param modifier Optional modifier for the container layout.
  * @param contentPadding Padding applied around the scrollable content to prevent clipping by system bars.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NoteStream(
     notes: List<Note>,
@@ -44,13 +50,17 @@ fun NoteStream(
     onDelete: (Note) -> Unit,
     onOpenDetail: (Note) -> Unit,
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(0.dp)
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    listState: LazyListState = rememberLazyListState(),
+    isFilteredEmpty: Boolean = false,
+    onShare: (Note) -> Unit = {}
 ) {
     if (notes.isEmpty()) {
         Box(
             modifier = modifier
                 .fillMaxSize()
                 .padding(contentPadding)
+                .verticalScroll(rememberScrollState())
                 .padding(32.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -59,37 +69,87 @@ fun NoteStream(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Lightbulb,
+                    painter = painterResource(R.drawable.ic_lightbulb_outlined),
                     contentDescription = null,
                     modifier = Modifier.size(56.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                 )
                 Text(
-                    text = "No ideas captured yet",
+                    text = stringResource(
+                        if (isFilteredEmpty) R.string.empty_search_title else R.string.empty_stream_title
+                    ),
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "Capture your thoughts below in under 300 characters.",
+                    text = stringResource(
+                        if (isFilteredEmpty) R.string.empty_search_subtitle else R.string.empty_stream_subtitle
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    textAlign = TextAlign.Center
                 )
             }
         }
     } else {
+        val (pinnedNotes, unpinnedNotes) = remember(notes) {
+            notes.partition { it.isPinned }
+        }
+        val showSectionHeaders = pinnedNotes.isNotEmpty()
+
         LazyColumn(
+            state = listState,
             modifier = modifier.fillMaxSize(),
             contentPadding = contentPadding,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (showSectionHeaders) {
+                item(key = "header_pinned") {
+                    Text(
+                        text = stringResource(R.string.section_pinned),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
             items(
-                items = notes,
+                items = pinnedNotes,
                 key = { it.id }
             ) { note ->
                 NoteCard(
                     note = note,
                     onTogglePin = { onTogglePin(note.id) },
                     onCopy = { onCopy(note) },
+                    onShare = { onShare(note) },
+                    onDelete = { onDelete(note) },
+                    onLongClick = { onOpenDetail(note) },
+                    modifier = Modifier.animateItem()
+                )
+            }
+
+            if (showSectionHeaders && unpinnedNotes.isNotEmpty()) {
+                item(key = "header_recent") {
+                    Text(
+                        text = stringResource(R.string.section_recent),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
+                    )
+                }
+            }
+
+            items(
+                items = unpinnedNotes,
+                key = { it.id }
+            ) { note ->
+                NoteCard(
+                    note = note,
+                    onTogglePin = { onTogglePin(note.id) },
+                    onCopy = { onCopy(note) },
+                    onShare = { onShare(note) },
                     onDelete = { onDelete(note) },
                     onLongClick = { onOpenDetail(note) },
                     modifier = Modifier.animateItem()

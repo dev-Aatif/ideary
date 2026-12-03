@@ -1,14 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Warm Bone Light Palette -->
     <color name="bone_light_bg">#FBF9F5</color>
-    <color name="bone_light_surface">#F2EFEB</color>
-    <color name="bone_light_primary">#2D312E</color>
-    <color name="bone_light_accent">#8A532B</color>
-
-    <!-- Deep Charcoal Dark Palette -->
     <color name="charcoal_dark_bg">#121312</color>
-    <color name="charcoal_dark_surface">#1B1C1B</color>
-    <color name="charcoal_dark_primary">#E6E3DE</color>
-    <color name="charcoal_dark_accent">#D69A68</color>
 </resources>

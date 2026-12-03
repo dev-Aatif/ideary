@@ -11,21 +11,39 @@ import com.ideary.app.core.data.repository.PreferencesRepository
 import com.ideary.app.core.data.repository.idearyDataStore
 import com.ideary.app.core.database.IdearyDatabase
 import com.ideary.app.core.domain.DefaultNoteValidator
+import com.ideary.app.core.domain.DefaultTimeProvider
 import com.ideary.app.core.domain.NoteValidator
+import com.ideary.app.core.domain.TimeProvider
 import com.ideary.app.core.domain.ValidationResult
+import com.ideary.app.core.model.DownloadProgress
+import com.ideary.app.core.model.Note
+import com.ideary.app.core.model.ReleaseInfo
+import com.ideary.app.core.model.ThemeMode
+import com.ideary.app.core.model.UpdateState
+import com.ideary.app.core.model.UserPreferences
+import com.ideary.app.core.update.AppUpdateEngine
+import com.ideary.app.core.update.GitHubUpdateEngine
 import com.ideary.app.presentation.clipboard.ClipboardManagerFacade
 import com.ideary.app.presentation.clipboard.DefaultClipboardManagerFacade
 import com.ideary.app.presentation.state.MainUiIntent
 import com.ideary.app.presentation.state.MainUiState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * MainViewModel is the central state holder and business logic coordinator for Ideary.
@@ -45,13 +63,33 @@ class MainViewModel(
     private val validator: NoteValidator = DefaultNoteValidator.INSTANCE,
     private val clipboardFacade: ClipboardManagerFacade? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    coroutineScope: CoroutineScope? = null
+    coroutineScope: CoroutineScope? = null,
+    private val updateEngine: AppUpdateEngine? = null,
+    private val timeProvider: TimeProvider = DefaultTimeProvider(),
+    private val currentVersionName: String = "1.0.0",
+    private val canInstallPackages: () -> Boolean = { true }
 ) : ViewModel() {
 
     private val scope = coroutineScope ?: viewModelScope
+    private val ioMutex = Mutex()
+    private var updateJob: Job? = null
+    private var latestDiscoveredRelease: ReleaseInfo? = null
+    private var hasEvaluatedAutoUpdate = false
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    /**
+     * Scoped stream of user preferences so root theme containers do not recompose on keystrokes.
+     */
+    val preferencesState: StateFlow<UserPreferences> = uiState
+        .map { it.preferences }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = UserPreferences()
+        )
 
     /**
      * Last text captured via [MainUiIntent.CopyNote], accessible for inspection and testing.
@@ -75,11 +113,20 @@ class MainViewModel(
             }
         }
 
-        // Observe continuous user preferences stream
+        // Observe continuous user preferences stream and trigger cooldown-gated auto update check
         scope.launch {
             preferencesRepository.observePreferences().collect { prefs ->
                 _uiState.update { current ->
                     current.copy(preferences = prefs)
+                }
+                if (!hasEvaluatedAutoUpdate) {
+                    hasEvaluatedAutoUpdate = true
+                    if (updateEngine != null && prefs.autoCheckUpdates) {
+                        val elapsed = timeProvider.currentTimeMillis() - prefs.lastUpdateCheckMillis
+                        if (prefs.lastUpdateCheckMillis == 0L || elapsed >= UPDATE_CHECK_COOLDOWN_MS) {
+                            launchUpdateCheck(isManual = false)
+                        }
+                    }
                 }
             }
         }
@@ -87,10 +134,26 @@ class MainViewModel(
 
     /**
      * Non-suspending entry point for UI events emitted from Jetpack Compose components.
+     * Pure UI state transitions run synchronously to preserve keystroke ordering;
+     * persistence operations are serialized on [ioDispatcher] via [ioMutex].
      */
     fun onIntent(intent: MainUiIntent) {
+        if (handleImmediateIntent(intent)) return
+
+        if (intent is MainUiIntent.SubmitNote) {
+            val draft = claimValidDraft() ?: return
+            scope.launch(ioDispatcher) {
+                ioMutex.withLock {
+                    persistSubmittedNote(draft)
+                }
+            }
+            return
+        }
+
         scope.launch(ioDispatcher) {
-            handleIntent(intent)
+            ioMutex.withLock {
+                handleSuspendedIntent(intent)
+            }
         }
     }
 
@@ -98,10 +161,26 @@ class MainViewModel(
      * Suspending dispatch entry point allowing sequential, deterministic execution in tests.
      */
     suspend fun dispatch(intent: MainUiIntent) {
-        handleIntent(intent)
+        if (handleImmediateIntent(intent)) return
+
+        if (intent is MainUiIntent.SubmitNote) {
+            val draft = claimValidDraft() ?: return
+            ioMutex.withLock {
+                persistSubmittedNote(draft)
+            }
+            return
+        }
+
+        ioMutex.withLock {
+            handleSuspendedIntent(intent)
+        }
     }
 
-    private suspend fun handleIntent(intent: MainUiIntent) {
+    /**
+     * Handles pure synchronous UI intents without coroutine dispatch overhead or reordering.
+     * Returns true if the intent was fully handled synchronously.
+     */
+    private fun handleImmediateIntent(intent: MainUiIntent): Boolean {
         when (intent) {
             is MainUiIntent.UpdateInput -> {
                 val validation = validator.validate(intent.text)
@@ -112,137 +191,520 @@ class MainViewModel(
                         isInputValid = validation is ValidationResult.Valid
                     )
                 }
-            }
-
-            is MainUiIntent.SubmitNote -> {
-                val currentText = _uiState.value.inputText
-                if (validator.isValid(currentText)) {
-                    val result = noteRepository.createNote(currentText)
-                    if (result.isSuccess) {
-                        val latestNotes = noteRepository.observeNotes().first()
-                        _uiState.update { current ->
-                            current.copy(
-                                notes = latestNotes,
-                                inputText = "",
-                                characterCount = 0,
-                                isInputValid = false
-                            )
-                        }
-                    }
-                }
-            }
-
-            is MainUiIntent.TogglePin -> {
-                noteRepository.togglePin(intent.noteId)
-                val latestNotes = noteRepository.observeNotes().first()
-                _uiState.update { current ->
-                    val updatedDetail = current.activeDetailNote?.let { detail ->
-                        latestNotes.find { it.id == detail.id }
-                    }
-                    current.copy(
-                        notes = latestNotes,
-                        activeDetailNote = updatedDetail
-                    )
-                }
+                return true
             }
 
             is MainUiIntent.CopyNote -> {
                 lastCopiedText = intent.note.content
                 clipboardFacade?.copyText(intent.note.content)
                 _uiState.update { current ->
-                    current.copy(userMessage = "Idea copied to clipboard")
+                    current.withMessage("Idea copied to clipboard")
                 }
-            }
-
-            is MainUiIntent.DeleteNote -> {
-                noteRepository.deleteNote(intent.note.id)
-                val latestNotes = noteRepository.observeNotes().first()
-                _uiState.update { current ->
-                    current.copy(
-                        notes = latestNotes,
-                        userMessage = "Idea deleted",
-                        activeDetailNote = if (current.activeDetailNote?.id == intent.note.id) null else current.activeDetailNote
-                    )
-                }
-            }
-
-            is MainUiIntent.UndoDelete -> {
-                noteRepository.restoreNote(intent.note)
-                val latestNotes = noteRepository.observeNotes().first()
-                _uiState.update { current ->
-                    current.copy(
-                        notes = latestNotes,
-                        userMessage = "Idea restored"
-                    )
-                }
+                return true
             }
 
             is MainUiIntent.OpenNoteDetail -> {
                 _uiState.update { current ->
                     current.copy(activeDetailNote = intent.note)
                 }
+                return true
             }
 
             is MainUiIntent.CloseNoteDetail -> {
                 _uiState.update { current ->
                     current.copy(activeDetailNote = null)
                 }
+                return true
             }
 
             is MainUiIntent.OpenSettings -> {
                 _uiState.update { current ->
                     current.copy(isSettingsOpen = intent.open)
                 }
-            }
-
-            is MainUiIntent.ChangeTheme -> {
-                preferencesRepository.setThemeMode(intent.themeMode)
-                val latestPrefs = preferencesRepository.observePreferences().first()
-                _uiState.update { current ->
-                    current.copy(preferences = latestPrefs)
-                }
-            }
-
-            is MainUiIntent.ToggleCounter -> {
-                preferencesRepository.setShowCharacterCount(intent.show)
-                val latestPrefs = preferencesRepository.observePreferences().first()
-                _uiState.update { current ->
-                    current.copy(preferences = latestPrefs)
-                }
-            }
-
-            is MainUiIntent.ToggleDynamicColor -> {
-                preferencesRepository.setDynamicColor(intent.enabled)
-                val latestPrefs = preferencesRepository.observePreferences().first()
-                _uiState.update { current ->
-                    current.copy(preferences = latestPrefs)
-                }
+                return true
             }
 
             is MainUiIntent.ClearMessage -> {
                 _uiState.update { current ->
-                    current.copy(userMessage = null)
+                    current.copy(userMessage = null, undoableNote = null)
+                }
+                return true
+            }
+
+            is MainUiIntent.SetSearchActive -> {
+                _uiState.update { current ->
+                    current.copy(
+                        isSearchActive = intent.active,
+                        searchQuery = if (intent.active) current.searchQuery else ""
+                    )
+                }
+                return true
+            }
+
+            is MainUiIntent.UpdateSearchQuery -> {
+                _uiState.update { current ->
+                    current.copy(searchQuery = intent.query)
+                }
+                return true
+            }
+
+            is MainUiIntent.ShowUpdateDialog -> {
+                _uiState.update { current ->
+                    current.copy(isUpdateDialogVisible = true)
+                }
+                return true
+            }
+
+            is MainUiIntent.DismissUpdateDialog -> {
+                _uiState.update { current ->
+                    current.copy(isUpdateDialogVisible = false)
+                }
+                return true
+            }
+
+            is MainUiIntent.ClearPendingInstall -> {
+                _uiState.update { current ->
+                    current.copy(pendingInstallApkPath = null)
+                }
+                return true
+            }
+
+            is MainUiIntent.RequestInstallUpdate -> {
+                handleInstallRequest()
+                return true
+            }
+
+            is MainUiIntent.CancelUpdateDownload -> {
+                cancelActiveUpdateDownload()
+                return true
+            }
+
+            is MainUiIntent.CheckForUpdates -> {
+                launchUpdateCheck(isManual = true)
+                return true
+            }
+
+            is MainUiIntent.StartUpdateDownload -> {
+                launchUpdateDownload()
+                return true
+            }
+
+            else -> return false
+        }
+    }
+
+    /**
+     * Atomically validates and claims the current input draft so rapid double-taps
+     * cannot submit duplicate notes before persistence completes.
+     */
+    private fun claimValidDraft(): String? {
+        val previous = _uiState.getAndUpdate { current ->
+            if (validator.isValid(current.inputText)) {
+                current.copy(
+                    inputText = "",
+                    characterCount = 0,
+                    isInputValid = false
+                )
+            } else {
+                current
+            }
+        }
+        return previous.inputText.takeIf { validator.isValid(it) }
+    }
+
+    private suspend fun persistSubmittedNote(draft: String) {
+        val result = noteRepository.createNote(draft)
+        result.onSuccess { createdNote ->
+            _uiState.update { current ->
+                val nextNotes = if (current.notes.any { it.id == createdNote.id }) {
+                    current.notes
+                } else {
+                    (current.notes + createdNote).sortedWith(NOTE_COMPARATOR)
+                }
+                current.copy(
+                    notes = nextNotes,
+                    scrollToTopEvent = current.scrollToTopEvent + 1L
+                )
+            }
+        }.onFailure {
+            _uiState.update { current ->
+                if (current.inputText.isEmpty()) {
+                    current.copy(
+                        inputText = draft,
+                        characterCount = draft.length,
+                        isInputValid = validator.isValid(draft)
+                    ).withMessage("Failed to save idea")
+                } else {
+                    current.withMessage("Failed to save idea")
                 }
             }
         }
     }
 
+    private suspend fun handleSuspendedIntent(intent: MainUiIntent) {
+        when (intent) {
+            is MainUiIntent.UpdateNote -> {
+                if (!validator.isValid(intent.content)) {
+                    _uiState.update { current ->
+                        current.withMessage("Note must be 1–${Note.MAX_CONTENT_LENGTH} characters")
+                    }
+                    return
+                }
+                noteRepository.updateNote(intent.noteId, intent.content)
+                    .onSuccess { updatedNote ->
+                        _uiState.update { current ->
+                            val updatedNotes = current.notes.map { note ->
+                                if (note.id == updatedNote.id) updatedNote else note
+                            }.sortedWith(NOTE_COMPARATOR)
+                            val updatedDetail = if (current.activeDetailNote?.id == updatedNote.id) {
+                                updatedNote
+                            } else {
+                                current.activeDetailNote
+                            }
+                            current.copy(
+                                notes = updatedNotes,
+                                activeDetailNote = updatedDetail
+                            ).withMessage("Idea updated")
+                        }
+                    }
+                    .onFailure {
+                        _uiState.update { current ->
+                            current.withMessage("Failed to update idea")
+                        }
+                    }
+            }
+
+            is MainUiIntent.TogglePin -> {
+                noteRepository.togglePin(intent.noteId)
+                    .onSuccess {
+                        _uiState.update { current ->
+                            val updatedNotes = current.notes.map { note ->
+                                if (note.id == intent.noteId) note.copy(isPinned = !note.isPinned) else note
+                            }.sortedWith(NOTE_COMPARATOR)
+                            val updatedDetail = current.activeDetailNote?.let { detail ->
+                                updatedNotes.find { it.id == detail.id }
+                            }
+                            current.copy(
+                                notes = updatedNotes,
+                                activeDetailNote = updatedDetail
+                            )
+                        }
+                    }
+                    .onFailure { error ->
+                        if (error !is NoSuchElementException) {
+                            _uiState.update { current ->
+                                current.withMessage("Failed to update pin")
+                            }
+                        }
+                    }
+            }
+
+            is MainUiIntent.DeleteNote -> {
+                noteRepository.deleteNote(intent.note.id)
+                    .onSuccess {
+                        _uiState.update { current ->
+                            current.copy(
+                                notes = current.notes.filterNot { it.id == intent.note.id },
+                                activeDetailNote = if (current.activeDetailNote?.id == intent.note.id) null else current.activeDetailNote
+                            ).withMessage("Idea deleted", undoNote = intent.note)
+                        }
+                    }
+                    .onFailure { error ->
+                        _uiState.update { current ->
+                            if (error is NoSuchElementException) {
+                                current.copy(
+                                    notes = current.notes.filterNot { it.id == intent.note.id },
+                                    activeDetailNote = if (current.activeDetailNote?.id == intent.note.id) null else current.activeDetailNote
+                                ).withMessage("Idea deleted", undoNote = intent.note)
+                            } else {
+                                current.withMessage("Failed to delete idea")
+                            }
+                        }
+                    }
+            }
+
+            is MainUiIntent.UndoDelete -> {
+                noteRepository.restoreNote(intent.note)
+                    .onSuccess {
+                        _uiState.update { current ->
+                            val nextNotes = if (current.notes.any { it.id == intent.note.id }) {
+                                current.notes
+                            } else {
+                                (current.notes + intent.note).sortedWith(NOTE_COMPARATOR)
+                            }
+                            current.copy(notes = nextNotes).withMessage("Idea restored")
+                        }
+                    }
+                    .onFailure {
+                        _uiState.update { current ->
+                            current.withMessage("Failed to restore idea")
+                        }
+                    }
+            }
+
+            is MainUiIntent.ChangeTheme -> {
+                updatePreferencesSafely(
+                    errorMessage = "Failed to update theme",
+                    persist = { preferencesRepository.setThemeMode(intent.themeMode) },
+                    transform = { it.copy(themeMode = intent.themeMode) }
+                )
+            }
+
+            is MainUiIntent.ToggleCounter -> {
+                updatePreferencesSafely(
+                    errorMessage = "Failed to update counter setting",
+                    persist = { preferencesRepository.setShowCharacterCount(intent.show) },
+                    transform = { it.copy(showCharacterCount = intent.show) }
+                )
+            }
+
+            is MainUiIntent.ToggleDynamicColor -> {
+                updatePreferencesSafely(
+                    errorMessage = "Failed to update color setting",
+                    persist = { preferencesRepository.setDynamicColor(intent.enabled) },
+                    transform = { it.copy(dynamicColor = intent.enabled) }
+                )
+            }
+
+            is MainUiIntent.ToggleAutoUpdate -> {
+                updatePreferencesSafely(
+                    errorMessage = "Failed to update auto-check setting",
+                    persist = { preferencesRepository.setAutoCheckUpdates(intent.enabled) },
+                    transform = { it.copy(autoCheckUpdates = intent.enabled) }
+                )
+            }
+
+            else -> Unit
+        }
+    }
+
+    private suspend inline fun updatePreferencesSafely(
+        errorMessage: String,
+        persist: () -> Unit,
+        crossinline transform: (UserPreferences) -> UserPreferences
+    ) {
+        try {
+            persist()
+            _uiState.update { current ->
+                current.copy(preferences = transform(current.preferences))
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            _uiState.update { current ->
+                current.withMessage(errorMessage)
+            }
+        }
+    }
+
+    private fun MainUiState.withMessage(message: String, undoNote: Note? = null): MainUiState = copy(
+        userMessage = message,
+        messageId = messageId + 1L,
+        undoableNote = undoNote
+    )
+
+    private fun launchUpdateCheck(isManual: Boolean) {
+        val currentUpdateState = _uiState.value.updateState
+        if (currentUpdateState is UpdateState.Checking || currentUpdateState is UpdateState.Downloading) {
+            return
+        }
+        val engine = updateEngine
+        if (engine == null) {
+            if (isManual) {
+                _uiState.update { current ->
+                    current.copy(updateState = UpdateState.UpToDate(currentVersionName))
+                        .withMessage("You're on the latest version (v$currentVersionName)")
+                }
+            }
+            return
+        }
+
+        updateJob?.cancel()
+        updateJob = scope.launch(ioDispatcher) {
+            if (isManual) {
+                _uiState.update { it.copy(updateState = UpdateState.Checking) }
+            }
+            val result = engine.checkForUpdate(currentVersionName)
+            result.onSuccess { release ->
+                runCatching {
+                    preferencesRepository.setLastUpdateCheckMillis(timeProvider.currentTimeMillis())
+                }
+                if (release != null) {
+                    latestDiscoveredRelease = release
+                    _uiState.update { current ->
+                        current.copy(
+                            updateState = UpdateState.Available(release),
+                            isUpdateDialogVisible = true
+                        )
+                    }
+                } else {
+                    latestDiscoveredRelease = null
+                    _uiState.update { current ->
+                        val next = current.copy(updateState = UpdateState.UpToDate(currentVersionName))
+                        if (isManual) next.withMessage("You're on the latest version (v$currentVersionName)") else next
+                    }
+                }
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                if (isManual) {
+                    _uiState.update { current ->
+                        current.copy(
+                            updateState = UpdateState.Error(
+                                message = error.message ?: "Unable to check for updates",
+                                isBackground = false
+                            ),
+                            isUpdateDialogVisible = true
+                        )
+                    }
+                } else {
+                    _uiState.update { current ->
+                        current.copy(
+                            updateState = UpdateState.Error(
+                                message = error.message ?: "Unable to check for updates",
+                                isBackground = true
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun launchUpdateDownload() {
+        val engine = updateEngine ?: return
+        val release = when (val state = _uiState.value.updateState) {
+            is UpdateState.Available -> state.release
+            is UpdateState.Error -> latestDiscoveredRelease
+            else -> latestDiscoveredRelease
+        }
+        if (release == null) {
+            launchUpdateCheck(isManual = true)
+            return
+        }
+
+        updateJob?.cancel()
+        updateJob = scope.launch(ioDispatcher) {
+            _uiState.update { current ->
+                current.copy(
+                    updateState = UpdateState.Downloading(release, progressPercent = null),
+                    isUpdateDialogVisible = true
+                )
+            }
+            try {
+                engine.downloadAndVerifyApk(release).collect { event ->
+                    when (event) {
+                        is DownloadProgress.Progress -> {
+                            _uiState.update { current ->
+                                current.copy(
+                                    updateState = UpdateState.Downloading(
+                                        release = release,
+                                        progressPercent = event.percent
+                                    )
+                                )
+                            }
+                        }
+                        is DownloadProgress.Verified -> {
+                            if (canInstallPackages()) {
+                                _uiState.update { current ->
+                                    current.copy(
+                                        updateState = UpdateState.ReadyToInstall(release, event.apkFilePath),
+                                        isUpdateDialogVisible = true,
+                                        pendingInstallApkPath = event.apkFilePath
+                                    )
+                                }
+                            } else {
+                                _uiState.update { current ->
+                                    current.copy(
+                                        updateState = UpdateState.PermissionRequired(release, event.apkFilePath),
+                                        isUpdateDialogVisible = true
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _uiState.update { current ->
+                    current.copy(
+                        updateState = UpdateState.Error(
+                            message = t.message ?: "Failed to download or verify update",
+                            isBackground = false
+                        ),
+                        isUpdateDialogVisible = true
+                    )
+                }
+            }
+        }
+    }
+
+    private fun cancelActiveUpdateDownload() {
+        updateJob?.cancel()
+        updateJob = null
+        updateEngine?.cleanupOldUpdates()
+        val release = latestDiscoveredRelease
+        _uiState.update { current ->
+            current.copy(
+                updateState = if (release != null) UpdateState.Available(release) else UpdateState.Idle,
+                isUpdateDialogVisible = false
+            )
+        }
+    }
+
+    private fun handleInstallRequest() {
+        val (release, apkPath) = when (val state = _uiState.value.updateState) {
+            is UpdateState.ReadyToInstall -> state.release to state.apkFilePath
+            is UpdateState.PermissionRequired -> state.release to state.apkFilePath
+            else -> return
+        }
+        if (canInstallPackages()) {
+            _uiState.update { current ->
+                current.copy(
+                    updateState = UpdateState.ReadyToInstall(release, apkPath),
+                    pendingInstallApkPath = apkPath
+                )
+            }
+        } else {
+            _uiState.update { current ->
+                current.copy(
+                    updateState = UpdateState.PermissionRequired(release, apkPath),
+                    isUpdateDialogVisible = true
+                )
+            }
+        }
+    }
+
     companion object {
+        const val UPDATE_CHECK_COOLDOWN_MS = 24L * 60L * 60L * 1000L
+
+        private val NOTE_COMPARATOR = compareByDescending<Note> { it.isPinned }
+            .thenByDescending { it.createdAt }
+            .thenByDescending { it.id }
+
         /**
          * Factory provider for instantiating [MainViewModel] with production dependencies.
          */
         fun provideFactory(context: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                val database = IdearyDatabase.getInstance(context)
+                val appContext = context.applicationContext
+                val database = IdearyDatabase.getInstance(appContext)
                 val noteRepo = OfflineNoteRepository(database.noteDao())
-                val prefsRepo = DataStorePreferencesRepository(context.idearyDataStore)
-                val clipboardFacade = DefaultClipboardManagerFacade(context)
+                val prefsRepo = DataStorePreferencesRepository(appContext.idearyDataStore)
+                val clipboardFacade = DefaultClipboardManagerFacade(appContext)
+                val versionName = runCatching {
+                    appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
+                }.getOrNull() ?: "1.0.0"
                 return MainViewModel(
                     noteRepository = noteRepo,
                     preferencesRepository = prefsRepo,
                     validator = DefaultNoteValidator.INSTANCE,
-                    clipboardFacade = clipboardFacade
+                    clipboardFacade = clipboardFacade,
+                    updateEngine = GitHubUpdateEngine(appContext),
+                    timeProvider = DefaultTimeProvider(),
+                    currentVersionName = versionName,
+                    canInstallPackages = { appContext.packageManager.canRequestPackageInstalls() }
                 ) as T
             }
         }

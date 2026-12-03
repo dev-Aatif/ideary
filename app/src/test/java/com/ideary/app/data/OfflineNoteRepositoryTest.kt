@@ -7,6 +7,7 @@ import com.ideary.app.core.database.entity.NoteEntity
 import com.ideary.app.core.domain.DefaultNoteValidator
 import com.ideary.app.core.domain.TimeProvider
 import com.ideary.app.core.model.Note
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -403,5 +404,51 @@ class OfflineNoteRepositoryTest {
         val result = repository.deleteAll()
         assertTrue(result.isSuccess)
         assertTrue(repository.observeNotes().first().isEmpty())
+    }
+
+    @Test(expected = CancellationException::class)
+    fun createNote_cancellationException_isRethrownAndNotSwallowed() = runTest(testDispatcher) {
+        val cancellingDao = object : NoteDao by fakeDao {
+            override suspend fun insertNote(note: NoteEntity): Long {
+                throw CancellationException("Coroutine cancelled")
+            }
+        }
+        val repoWithCancellingDao = OfflineNoteRepository(
+            noteDao = cancellingDao,
+            ioDispatcher = testDispatcher,
+            validator = DefaultNoteValidator(),
+            timeProvider = fakeTimeProvider
+        )
+
+        repoWithCancellingDao.createNote("Should rethrow cancellation")
+    }
+
+    @Test
+    fun updateNote_validContent_updatesContentAndPreservesTimestampAndPin() = runTest(testDispatcher) {
+        fakeTimeProvider.time = 5000L
+        val created = repository.createNote("Initial typo").getOrThrow()
+        repository.togglePin(created.id).getOrThrow()
+
+        val updateResult = repository.updateNote(created.id, "Corrected idea")
+        assertTrue(updateResult.isSuccess)
+        val updated = updateResult.getOrThrow()
+        assertEquals(created.id, updated.id)
+        assertEquals("Corrected idea", updated.content)
+        assertEquals(5000L, updated.createdAt)
+        assertTrue(updated.isPinned)
+
+        val fetched = repository.getNoteById(created.id)
+        assertEquals("Corrected idea", fetched?.content)
+        assertTrue(fetched!!.isPinned)
+    }
+
+    @Test
+    fun updateNote_blankOverflowOrMissing_returnsFailure() = runTest(testDispatcher) {
+        val created = repository.createNote("Valid").getOrThrow()
+
+        assertTrue(repository.updateNote(created.id, "   ").isFailure)
+        assertTrue(repository.updateNote(created.id, "x".repeat(301)).isFailure)
+        assertTrue(repository.updateNote(99999L, "Updated").isFailure)
+        assertEquals("Valid", repository.getNoteById(created.id)?.content)
     }
 }

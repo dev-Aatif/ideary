@@ -1,7 +1,9 @@
 package com.ideary.app
 
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -9,6 +11,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -20,7 +23,7 @@ import com.ideary.app.presentation.theme.IdearyTheme
 /**
  * MainActivity is the sole entry point activity for Ideary.
  * Directly launches into the main UI stream without intermediate splash or onboarding screens.
- * Dynamically binds [IdearyTheme] to user preference theme selection.
+ * Dynamically binds [IdearyTheme] and edge-to-edge system bar contrast to user theme selection.
  */
 class MainActivity : ComponentActivity() {
 
@@ -33,16 +36,34 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-            val darkTheme = when (uiState.preferences.themeMode) {
+            // Observe only preferences at the root so keystrokes in inputText do not recompose IdearyTheme.
+            val preferences by viewModel.preferencesState.collectAsStateWithLifecycle()
+
+            val darkTheme = when (preferences.themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
             }
 
+            DisposableEffect(darkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    }
+                )
+                onDispose {}
+            }
+
             IdearyTheme(
                 darkTheme = darkTheme,
-                dynamicColor = uiState.preferences.dynamicColor
+                dynamicColor = preferences.dynamicColor
             ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),

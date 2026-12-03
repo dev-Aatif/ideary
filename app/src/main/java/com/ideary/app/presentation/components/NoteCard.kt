@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -30,11 +29,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.ideary.app.R
 import com.ideary.app.core.model.Note
 import com.ideary.app.presentation.theme.IdearyTheme
-import com.ideary.app.presentation.theme.WarningAmber
 import com.ideary.app.presentation.util.formatRelativeTimestamp
 
 /**
@@ -55,15 +59,31 @@ fun NoteCard(
     onCopy: () -> Unit,
     onDelete: () -> Unit,
     onLongClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onShare: () -> Unit = {}
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+
+    val openDetailsLabel = stringResource(R.string.action_open_details)
+    val pinActionLabel = stringResource(if (note.isPinned) R.string.action_unpin_idea else R.string.action_pin_idea)
+    val copyActionLabel = stringResource(R.string.action_copy_text)
+    val shareActionLabel = stringResource(R.string.action_share)
+    val deleteActionLabel = stringResource(R.string.action_delete)
 
     Card(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
+            .semantics {
+                customActions = listOf(
+                    CustomAccessibilityAction(pinActionLabel) { onTogglePin(); true },
+                    CustomAccessibilityAction(copyActionLabel) { onCopy(); true },
+                    CustomAccessibilityAction(shareActionLabel) { onShare(); true },
+                    CustomAccessibilityAction(deleteActionLabel) { onDelete(); true }
+                )
+            }
             .combinedClickable(
+                onClickLabel = openDetailsLabel,
                 onClick = onLongClick,
                 onLongClick = onLongClick
             ),
@@ -84,33 +104,36 @@ fun NoteCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp)
+                .padding(start = 16.dp, top = 16.dp, end = 4.dp, bottom = 4.dp)
         ) {
             // Note content
             Text(
                 text = note.content,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 12.dp)
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
-            // Footer row: Pin indicator, timestamp, and 3-dot menu
+            // Footer row: Pin indicator, timestamp, and 48dp 3-dot menu target
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (note.isPinned) {
                         Icon(
-                            imageVector = Icons.Filled.PushPin,
-                            contentDescription = "Pinned note",
-                            tint = WarningAmber,
+                            painter = painterResource(R.drawable.ic_push_pin_filled),
+                            contentDescription = stringResource(R.string.cd_pinned_note),
+                            tint = MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -124,12 +147,11 @@ fun NoteCard(
 
                 Box {
                     IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(28.dp)
+                        onClick = { menuExpanded = true }
                     ) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
-                            contentDescription = "Note actions menu",
+                            contentDescription = stringResource(R.string.cd_note_actions),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
@@ -146,6 +168,10 @@ fun NoteCard(
                         onCopy = {
                             menuExpanded = false
                             onCopy()
+                        },
+                        onShare = {
+                            menuExpanded = false
+                            onShare()
                         },
                         onDelete = {
                             menuExpanded = false

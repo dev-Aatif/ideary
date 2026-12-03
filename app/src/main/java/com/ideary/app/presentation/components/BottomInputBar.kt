@@ -31,12 +31,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.ideary.app.R
 import com.ideary.app.presentation.theme.IdearyTheme
-import com.ideary.app.presentation.theme.WarningAmber
+import com.ideary.app.presentation.theme.WarningAmberDark
+import com.ideary.app.presentation.theme.WarningAmberLight
 
 /**
  * Chat-style bottom-anchored input bar with glassmorphic styling and transparent screen backdrop.
@@ -58,8 +62,8 @@ fun BottomInputBar(
     isInputValid: Boolean,
     showCharacterCount: Boolean,
     characterCount: Int,
-    maxCharacters: Int = 300,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    maxCharacters: Int = 300
 ) {
     // Outer container has transparent background matching the screen
     Box(
@@ -75,16 +79,16 @@ fun BottomInputBar(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Floating Glassmorphism Input Capsule (Raised height, squircle pill, translucent surface)
+            // Floating Input Capsule (Solid elevated surface prevents scrolled note text bleed-through)
             Surface(
                 shape = RoundedCornerShape(32.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(
                     width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
                 ),
-                shadowElevation = 8.dp,
-                tonalElevation = 4.dp,
+                shadowElevation = 6.dp,
+                tonalElevation = 3.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 64.dp)
@@ -102,7 +106,7 @@ fun BottomInputBar(
                         modifier = Modifier.weight(1f),
                         placeholder = {
                             Text(
-                                text = "Capture an idea...",
+                                text = stringResource(R.string.input_placeholder),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
                             )
@@ -143,7 +147,7 @@ fun BottomInputBar(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Send idea",
+                            contentDescription = stringResource(R.string.cd_send_idea),
                             tint = if (isInputValid) {
                                 MaterialTheme.colorScheme.onPrimary
                             } else {
@@ -160,10 +164,11 @@ fun BottomInputBar(
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
+                val isLightSurface = MaterialTheme.colorScheme.background.luminance() > 0.5f
                 val counterColor = when {
                     characterCount > maxCharacters -> MaterialTheme.colorScheme.error
-                    characterCount >= maxCharacters - 20 -> WarningAmber
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    characterCount >= maxCharacters - 20 -> if (isLightSurface) WarningAmberLight else WarningAmberDark
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                 }
 
                 Row(
@@ -173,7 +178,7 @@ fun BottomInputBar(
                     horizontalArrangement = Arrangement.End
                 ) {
                     Text(
-                        text = "$characterCount / $maxCharacters",
+                        text = stringResource(R.string.char_counter_format, characterCount, maxCharacters),
                         style = MaterialTheme.typography.labelSmall,
                         color = counterColor
                     )

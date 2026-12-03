@@ -758,6 +758,37 @@ class E2EScenarioHarness(
             is MainUiIntent.ClearMessage -> {
                 _uiState.value = _uiState.value.copy(userMessage = null)
             }
+            is MainUiIntent.UpdateNote -> {
+                if (validator.isValid(intent.content)) {
+                    noteRepository.updateNote(intent.noteId, intent.content)
+                    _uiState.value = _uiState.value.copy(
+                        notes = noteRepository.observeNotes().first(),
+                        userMessage = "Idea updated"
+                    )
+                }
+            }
+            is MainUiIntent.SetSearchActive -> {
+                _uiState.value = _uiState.value.copy(
+                    isSearchActive = intent.active,
+                    searchQuery = if (intent.active) _uiState.value.searchQuery else ""
+                )
+            }
+            is MainUiIntent.UpdateSearchQuery -> {
+                _uiState.value = _uiState.value.copy(searchQuery = intent.query)
+            }
+            is MainUiIntent.ToggleAutoUpdate -> {
+                preferencesRepository.setAutoCheckUpdates(intent.enabled)
+                _uiState.value = _uiState.value.copy(
+                    preferences = preferencesRepository.observePreferences().first()
+                )
+            }
+            is MainUiIntent.CheckForUpdates,
+            is MainUiIntent.StartUpdateDownload,
+            is MainUiIntent.CancelUpdateDownload,
+            is MainUiIntent.ShowUpdateDialog,
+            is MainUiIntent.DismissUpdateDialog,
+            is MainUiIntent.RequestInstallUpdate,
+            is MainUiIntent.ClearPendingInstall -> Unit
         }
     }
 }

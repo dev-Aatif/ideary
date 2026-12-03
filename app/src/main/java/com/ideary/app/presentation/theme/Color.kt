@@ -36,4 +36,6 @@ val CharcoalDarkOutlineVariant = Color(0xFF323533)
 
 // Semantic accent tokens
 val WarningAmber = Color(0xFFD97706)
+val WarningAmberLight = Color(0xFF9A4D00) // >= 5.7:1 contrast on BoneLightBackground
+val WarningAmberDark = Color(0xFFF59E0B)  // >= 8.6:1 contrast on CharcoalDarkBackground
 val ErrorRed = Color(0xFFDC2626)

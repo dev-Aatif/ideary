@@ -8,6 +8,7 @@ import com.ideary.app.core.domain.NoteValidator
 import com.ideary.app.core.domain.TimeProvider
 import com.ideary.app.core.domain.ValidationResult
 import com.ideary.app.core.model.Note
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -38,7 +39,7 @@ class OfflineNoteRepository(
     }
 
     override suspend fun createNote(content: String): Result<Note> = withContext(ioDispatcher) {
-        runCatching {
+        runSuspendCatching {
             when (val validation = validator.validate(content)) {
                 is ValidationResult.BlankContent -> {
                     throw IllegalArgumentException("Note content cannot be blank")
@@ -66,8 +67,34 @@ class OfflineNoteRepository(
         }
     }
 
+    override suspend fun updateNote(id: Long, content: String): Result<Note> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (id <= 0L) {
+                throw NoSuchElementException("Invalid note id: $id")
+            }
+            when (val validation = validator.validate(content)) {
+                is ValidationResult.BlankContent -> {
+                    throw IllegalArgumentException("Note content cannot be blank")
+                }
+                is ValidationResult.ExceedsLength -> {
+                    throw IllegalArgumentException("Note content exceeds ${validation.maxLength} characters limit: ${validation.currentLength}")
+                }
+                is ValidationResult.Valid -> {
+                    val existing = noteDao.getNoteById(id)
+                        ?: throw NoSuchElementException("Note with id $id not found")
+                    val updated = existing.copy(content = content)
+                    val rowsUpdated = noteDao.updateNote(updated)
+                    if (rowsUpdated == 0) {
+                        throw NoSuchElementException("Note with id $id not found")
+                    }
+                    updated.toDomain()
+                }
+            }
+        }
+    }
+
     override suspend fun togglePin(id: Long): Result<Unit> = withContext(ioDispatcher) {
-        runCatching {
+        runSuspendCatching {
             if (id <= 0L) {
                 throw NoSuchElementException("Invalid note id: $id")
             }
@@ -80,7 +107,7 @@ class OfflineNoteRepository(
     }
 
     override suspend fun deleteNote(id: Long): Result<Unit> = withContext(ioDispatcher) {
-        runCatching {
+        runSuspendCatching {
             if (id <= 0L) {
                 throw NoSuchElementException("Invalid note id: $id")
             }
@@ -93,7 +120,7 @@ class OfflineNoteRepository(
     }
 
     override suspend fun restoreNote(note: Note): Result<Unit> = withContext(ioDispatcher) {
-        runCatching {
+        runSuspendCatching {
             if (note.id <= 0L) {
                 throw IllegalArgumentException("Invalid note id for restore: ${note.id}")
             }
@@ -107,9 +134,23 @@ class OfflineNoteRepository(
     }
 
     override suspend fun deleteAll(): Result<Unit> = withContext(ioDispatcher) {
-        runCatching {
+        runSuspendCatching {
             noteDao.deleteAllNotes()
             Unit
+        }
+    }
+
+    /**
+     * Executes [block] returning a [Result], rethrowing [CancellationException] so
+     * structured coroutine cancellation is never swallowed as a domain failure.
+     */
+    private inline fun <T> runSuspendCatching(block: () -> T): Result<T> {
+        return try {
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 }

@@ -13,6 +13,9 @@ sealed interface MainUiIntent {
     /** Emitted when the user taps the send button or submits the current draft. */
     data object SubmitNote : MainUiIntent
 
+    /** Emitted when the user saves edited text for an existing note. */
+    data class UpdateNote(val noteId: Long, val content: String) : MainUiIntent
+
     /** Emitted when user toggles the pinned status of a note by ID. */
     data class TogglePin(val noteId: Long) : MainUiIntent
 
@@ -45,4 +48,34 @@ sealed interface MainUiIntent {
 
     /** Emitted when a transient user feedback snackbar is dismissed. */
     data object ClearMessage : MainUiIntent
+
+    /** Emitted to expand or collapse the local search bar (collapsing clears [searchQuery]). */
+    data class SetSearchActive(val active: Boolean) : MainUiIntent
+
+    /** Emitted as the user types in the local search bar. */
+    data class UpdateSearchQuery(val query: String) : MainUiIntent
+
+    /** Emitted from Settings to toggle automatic launch update checks. */
+    data class ToggleAutoUpdate(val enabled: Boolean) : MainUiIntent
+
+    /** Emitted when the user manually checks GitHub Releases for updates. */
+    data object CheckForUpdates : MainUiIntent
+
+    /** Emitted when the user chooses to download and install an available update. */
+    data object StartUpdateDownload : MainUiIntent
+
+    /** Emitted when the user cancels an in-progress update download. */
+    data object CancelUpdateDownload : MainUiIntent
+
+    /** Emitted to show the in-app update dialog from Settings. */
+    data object ShowUpdateDialog : MainUiIntent
+
+    /** Emitted to dismiss the in-app update dialog without discarding discovered release status. */
+    data object DismissUpdateDialog : MainUiIntent
+
+    /** Emitted when the user taps Install (or retries after granting unknown-sources permission). */
+    data object RequestInstallUpdate : MainUiIntent
+
+    /** Emitted once the Android package installer intent has been launched. */
+    data object ClearPendingInstall : MainUiIntent
 }

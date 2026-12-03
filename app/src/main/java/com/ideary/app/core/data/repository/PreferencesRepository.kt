@@ -28,4 +28,14 @@ interface PreferencesRepository {
      * Sets whether to use Material You dynamic colors extracted from wallpaper (Android 12+).
      */
     suspend fun setDynamicColor(enabled: Boolean)
+
+    /**
+     * Sets whether automatic launch update checks are enabled.
+     */
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {}
+
+    /**
+     * Records the epoch millisecond timestamp of the last successful update check.
+     */
+    suspend fun setLastUpdateCheckMillis(timestampMillis: Long) {}
 }
