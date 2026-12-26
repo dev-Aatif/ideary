@@ -54,6 +54,18 @@ interface NoteDao {
     suspend fun setPinnedState(id: Long, isPinned: Boolean): Int
 
     /**
+     * Atomically toggles the completed status of a task directly in SQLite.
+     */
+    @Query("UPDATE notes SET is_completed = CASE WHEN is_completed = 1 THEN 0 ELSE 1 END WHERE id = :id")
+    suspend fun toggleCompleted(id: Long): Int
+
+    /**
+     * Explicitly sets the archived state for a specific note or task.
+     */
+    @Query("UPDATE notes SET is_archived = :isArchived WHERE id = :id")
+    suspend fun setArchivedState(id: Long, isArchived: Boolean): Int
+
+    /**
      * Deletes a note entity. Returns number of deleted rows.
      */
     @Delete

@@ -19,12 +19,18 @@ local.properties
 # Android Packages
 *.apk
 *.aab
+*.sha256
 
 # Release keystores and signing credentials
 *.jks
 *.keystore
 *.key
+*.pem
+*.p12
+*.pk8
 signing.properties
 
 # Agent & Tooling Scratch
 .agents/
+.audit/
+graphify-out/

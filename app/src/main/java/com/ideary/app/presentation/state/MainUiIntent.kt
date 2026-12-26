@@ -1,6 +1,7 @@
 package com.ideary.app.presentation.state
 
 import com.ideary.app.core.model.Note
+import com.ideary.app.core.model.StreamFilter
 import com.ideary.app.core.model.ThemeMode
 
 /**
@@ -10,6 +11,18 @@ sealed interface MainUiIntent {
     /** Emitted continuously as user types in the bottom input bar. */
     data class UpdateInput(val text: String) : MainUiIntent
 
+    /** Emitted when the user toggles the bottom input bar between Note and To-Do mode. */
+    data object ToggleInputMode : MainUiIntent
+
+    /** Emitted to explicitly set the bottom input bar mode. */
+    data class SetInputMode(val isTask: Boolean) : MainUiIntent
+
+    /** Emitted when the user switches stream filter (All / Notes / Tasks). */
+    data class SelectFilter(val filter: StreamFilter) : MainUiIntent
+
+    /** Emitted when the user enters or exits the Archive view. */
+    data class SetArchiveView(val active: Boolean) : MainUiIntent
+
     /** Emitted when the user taps the send button or submits the current draft. */
     data object SubmitNote : MainUiIntent
 
@@ -18,6 +31,15 @@ sealed interface MainUiIntent {
 
     /** Emitted when user toggles the pinned status of a note by ID. */
     data class TogglePin(val noteId: Long) : MainUiIntent
+
+    /** Emitted when user toggles the completed status of a task by ID. */
+    data class ToggleTaskCompleted(val noteId: Long) : MainUiIntent
+
+    /** Emitted when user archives a note or task. */
+    data class ArchiveNote(val note: Note) : MainUiIntent
+
+    /** Emitted when user restores a note or task from the archive. */
+    data class UnarchiveNote(val note: Note) : MainUiIntent
 
     /** Emitted when user copies a note's text to the system clipboard. */
     data class CopyNote(val note: Note) : MainUiIntent

@@ -1,5 +1,6 @@
 package com.ideary.app
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -18,6 +19,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ideary.app.core.model.ThemeMode
 import com.ideary.app.presentation.MainScreen
 import com.ideary.app.presentation.MainViewModel
+import com.ideary.app.presentation.state.MainUiIntent
 import com.ideary.app.presentation.theme.IdearyTheme
 
 /**
@@ -34,6 +36,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
 
         setContent {
             // Observe only preferences at the root so keystrokes in inputText do not recompose IdearyTheme.
@@ -73,5 +78,38 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        when (intent?.action) {
+            Intent.ACTION_SEND -> {
+                if (intent.type?.startsWith("text/plain", ignoreCase = true) == true) {
+                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                    if (!sharedText.isNullOrEmpty()) {
+                        viewModel.onIntent(MainUiIntent.SetArchiveView(false))
+                        viewModel.onIntent(MainUiIntent.UpdateInput(sharedText))
+                    }
+                }
+            }
+            ACTION_NEW_TASK -> {
+                viewModel.onIntent(MainUiIntent.SetArchiveView(false))
+                viewModel.onIntent(MainUiIntent.SetInputMode(isTask = true))
+            }
+            ACTION_NEW_IDEA -> {
+                viewModel.onIntent(MainUiIntent.SetArchiveView(false))
+                viewModel.onIntent(MainUiIntent.SetInputMode(isTask = false))
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION_NEW_IDEA = "com.ideary.app.ACTION_NEW_IDEA"
+        const val ACTION_NEW_TASK = "com.ideary.app.ACTION_NEW_TASK"
     }
 }

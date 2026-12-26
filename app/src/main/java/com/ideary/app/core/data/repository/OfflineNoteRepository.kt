@@ -38,7 +38,10 @@ class OfflineNoteRepository(
         noteDao.getNoteById(id)?.toDomain()
     }
 
-    override suspend fun createNote(content: String): Result<Note> = withContext(ioDispatcher) {
+    override suspend fun createNote(content: String): Result<Note> =
+        createNote(content, isTask = false)
+
+    override suspend fun createNote(content: String, isTask: Boolean): Result<Note> = withContext(ioDispatcher) {
         runSuspendCatching {
             when (val validation = validator.validate(content)) {
                 is ValidationResult.BlankContent -> {
@@ -53,14 +56,20 @@ class OfflineNoteRepository(
                         id = 0L,
                         content = content,
                         createdAt = createdAt,
-                        isPinned = false
+                        isPinned = false,
+                        isTask = isTask,
+                        isCompleted = false,
+                        isArchived = false
                     )
                     val generatedId = noteDao.insertNote(entity)
                     Note(
                         id = generatedId,
                         content = content,
                         createdAt = createdAt,
-                        isPinned = false
+                        isPinned = false,
+                        isTask = isTask,
+                        isCompleted = false,
+                        isArchived = false
                     )
                 }
             }
@@ -99,6 +108,32 @@ class OfflineNoteRepository(
                 throw NoSuchElementException("Invalid note id: $id")
             }
             val rowsUpdated = noteDao.togglePin(id)
+            if (rowsUpdated == 0) {
+                throw NoSuchElementException("Note with id $id not found")
+            }
+            Unit
+        }
+    }
+
+    override suspend fun toggleCompleted(id: Long): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (id <= 0L) {
+                throw NoSuchElementException("Invalid note id: $id")
+            }
+            val rowsUpdated = noteDao.toggleCompleted(id)
+            if (rowsUpdated == 0) {
+                throw NoSuchElementException("Note with id $id not found")
+            }
+            Unit
+        }
+    }
+
+    override suspend fun setArchived(id: Long, isArchived: Boolean): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (id <= 0L) {
+                throw NoSuchElementException("Invalid note id: $id")
+            }
+            val rowsUpdated = noteDao.setArchivedState(id, isArchived)
             if (rowsUpdated == 0) {
                 throw NoSuchElementException("Note with id $id not found")
             }

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_idea"
+        android:enabled="true"
+        android:icon="@drawable/ic_note_outlined"
+        android:shortcutShortLabel="@string/shortcut_new_idea_short"
+        android:shortcutLongLabel="@string/shortcut_new_idea_long">
+        <intent
+            android:action="com.ideary.app.ACTION_NEW_IDEA"
+            android:targetPackage="com.ideary.app"
+            android:targetClass="com.ideary.app.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="new_task"
+        android:enabled="true"
+        android:icon="@drawable/ic_task_list_outlined"
+        android:shortcutShortLabel="@string/shortcut_new_task_short"
+        android:shortcutLongLabel="@string/shortcut_new_task_long">
+        <intent
+            android:action="com.ideary.app.ACTION_NEW_TASK"
+            android:targetPackage="com.ideary.app"
+            android:targetClass="com.ideary.app.MainActivity" />
+    </shortcut>
+</shortcuts>

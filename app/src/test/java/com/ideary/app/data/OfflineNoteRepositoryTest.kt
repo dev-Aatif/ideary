@@ -75,6 +75,20 @@ class FakeNoteDao : NoteDao {
         return 1
     }
 
+    override suspend fun toggleCompleted(id: Long): Int {
+        val existing = notesMap[id] ?: return 0
+        notesMap[id] = existing.copy(isCompleted = !existing.isCompleted)
+        updateStream()
+        return 1
+    }
+
+    override suspend fun setArchivedState(id: Long, isArchived: Boolean): Int {
+        val existing = notesMap[id] ?: return 0
+        notesMap[id] = existing.copy(isArchived = isArchived)
+        updateStream()
+        return 1
+    }
+
     override suspend fun deleteNote(note: NoteEntity): Int = deleteNoteById(note.id)
 
     override suspend fun deleteNoteById(id: Long): Int {
@@ -450,5 +464,37 @@ class OfflineNoteRepositoryTest {
         assertTrue(repository.updateNote(created.id, "x".repeat(301)).isFailure)
         assertTrue(repository.updateNote(99999L, "Updated").isFailure)
         assertEquals("Valid", repository.getNoteById(created.id)?.content)
+    }
+
+    @Test
+    fun createTask_setsIsTaskTrueAndDefaultIncompleteUnarchived() = runTest(testDispatcher) {
+        val task = repository.createNote("Ship v2", isTask = true).getOrThrow()
+
+        assertTrue(task.isTask)
+        assertFalse(task.isCompleted)
+        assertFalse(task.isArchived)
+        val fetched = repository.getNoteById(task.id)
+        assertNotNull(fetched)
+        assertTrue(fetched!!.isTask)
+    }
+
+    @Test
+    fun toggleCompleted_and_setArchived_persistAndHandleMissingIds() = runTest(testDispatcher) {
+        val task = repository.createNote("Verify migration", isTask = true).getOrThrow()
+
+        assertTrue(repository.toggleCompleted(task.id).isSuccess)
+        assertTrue(repository.getNoteById(task.id)!!.isCompleted)
+
+        assertTrue(repository.toggleCompleted(task.id).isSuccess)
+        assertFalse(repository.getNoteById(task.id)!!.isCompleted)
+
+        assertTrue(repository.setArchived(task.id, isArchived = true).isSuccess)
+        assertTrue(repository.getNoteById(task.id)!!.isArchived)
+
+        assertTrue(repository.setArchived(task.id, isArchived = false).isSuccess)
+        assertFalse(repository.getNoteById(task.id)!!.isArchived)
+
+        assertTrue(repository.toggleCompleted(99999L).isFailure)
+        assertTrue(repository.setArchived(99999L, isArchived = true).isFailure)
     }
 }

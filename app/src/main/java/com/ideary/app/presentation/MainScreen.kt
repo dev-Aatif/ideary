@@ -1,15 +1,29 @@
 package com.ideary.app.presentation
 
 import android.content.Intent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -19,24 +33,28 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ideary.app.R
 import com.ideary.app.core.model.Note
+import com.ideary.app.core.model.StreamFilter
 import com.ideary.app.core.model.UpdateState
 import com.ideary.app.presentation.components.BottomInputBar
 import com.ideary.app.presentation.components.NoteDetailDialog
@@ -84,16 +102,33 @@ fun MainScreenContent(
     val snackbarHostState = remember { SnackbarHostState() }
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val listState = rememberLazyListState()
+    val searchFocusRequester = remember { FocusRequester() }
     val context = LocalContext.current
     val undoActionLabel = stringResource(R.string.action_undo)
     val shareChooserTitle = stringResource(R.string.share_chooser_title)
 
     val trimmedQuery = uiState.searchQuery.trim()
-    val displayedNotes = remember(uiState.notes, uiState.isSearchActive, trimmedQuery) {
-        if (uiState.isSearchActive && trimmedQuery.isNotEmpty()) {
-            uiState.notes.filter { it.content.contains(trimmedQuery, ignoreCase = true) }
+    val displayedNotes = remember(
+        uiState.notes,
+        uiState.isArchiveView,
+        uiState.selectedFilter,
+        uiState.isSearchActive,
+        trimmedQuery
+    ) {
+        val archiveScoped = uiState.notes.filter { it.isArchived == uiState.isArchiveView }
+        val categoryScoped = if (uiState.isArchiveView) {
+            archiveScoped
         } else {
-            uiState.notes
+            when (uiState.selectedFilter) {
+                StreamFilter.ALL -> archiveScoped
+                StreamFilter.NOTES -> archiveScoped.filter { !it.isTask }
+                StreamFilter.TASKS -> archiveScoped.filter { it.isTask }
+            }
+        }
+        if (uiState.isSearchActive && trimmedQuery.isNotEmpty()) {
+            categoryScoped.filter { it.content.contains(trimmedQuery, ignoreCase = true) }
+        } else {
+            categoryScoped
         }
     }
 
@@ -102,34 +137,48 @@ fun MainScreenContent(
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, note.content)
         }
-        context.startActivity(Intent.createChooser(sendIntent, shareChooserTitle))
+        runCatching {
+            context.startActivity(Intent.createChooser(sendIntent, shareChooserTitle))
+        }
+    }
+
+    LaunchedEffect(uiState.isSearchActive) {
+        if (uiState.isSearchActive) {
+            searchFocusRequester.requestFocus()
+        }
     }
 
     // React to transient feedback messages; keyed on messageId so repeated messages still re-fire.
     LaunchedEffect(uiState.messageId, uiState.userMessage) {
         val message = uiState.userMessage ?: return@LaunchedEffect
         val noteToRestore = uiState.undoableNote
-        if (noteToRestore != null) {
+        val noteToUnarchive = uiState.undoableArchiveNote
+        if (noteToRestore != null || noteToUnarchive != null) {
             val result = snackbarHostState.showSnackbar(
                 message = message,
                 actionLabel = undoActionLabel,
                 duration = SnackbarDuration.Short
             )
             if (result == SnackbarResult.ActionPerformed) {
-                onIntent(MainUiIntent.UndoDelete(noteToRestore))
+                when {
+                    noteToRestore != null -> onIntent(MainUiIntent.UndoDelete(noteToRestore))
+                    noteToUnarchive != null -> onIntent(MainUiIntent.UnarchiveNote(noteToUnarchive))
+                }
+            } else {
+                onIntent(MainUiIntent.ClearMessage)
             }
         } else {
             snackbarHostState.showSnackbar(
                 message = message,
                 duration = SnackbarDuration.Short
             )
+            onIntent(MainUiIntent.ClearMessage)
         }
-        onIntent(MainUiIntent.ClearMessage)
     }
 
     // Smoothly scroll to the newly submitted idea (or Recent header when pinned ideas exist).
     LaunchedEffect(uiState.scrollToTopEvent) {
-        if (uiState.scrollToTopEvent > 0L && displayedNotes.isNotEmpty()) {
+        if (uiState.scrollToTopEvent > 0L && displayedNotes.isNotEmpty() && !uiState.isArchiveView) {
             val pinnedCount = displayedNotes.count { it.isPinned }
             val hasBothSections = pinnedCount > 0 && pinnedCount < displayedNotes.size
             val headerCount = when {
@@ -146,8 +195,16 @@ fun MainScreenContent(
     // Launch Android package installer once a verified update APK is ready.
     LaunchedEffect(uiState.pendingInstallApkPath) {
         val apkPath = uiState.pendingInstallApkPath ?: return@LaunchedEffect
-        ApkInstaller.launchInstallIntent(context, apkPath)
-        onIntent(MainUiIntent.ClearPendingInstall)
+        try {
+            if (!ApkInstaller.launchInstallIntent(context, apkPath)) {
+                snackbarHostState.showSnackbar(
+                    message = context.getString(R.string.update_install_launch_failed),
+                    duration = SnackbarDuration.Short
+                )
+            }
+        } finally {
+            onIntent(MainUiIntent.ClearPendingInstall)
+        }
     }
 
     Scaffold(
@@ -156,32 +213,70 @@ fun MainScreenContent(
             .nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    if (uiState.isArchiveView && !uiState.isSearchActive) {
+                        IconButton(onClick = { onIntent(MainUiIntent.SetArchiveView(false)) }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.cd_navigate_back)
+                            )
+                        }
+                    }
+                },
                 title = {
                     if (uiState.isSearchActive) {
-                        TextField(
-                            value = uiState.searchQuery,
-                            onValueChange = { onIntent(MainUiIntent.UpdateSearchQuery(it)) },
-                            placeholder = {
-                                Text(
-                                    text = stringResource(R.string.search_placeholder),
-                                    style = MaterialTheme.typography.bodyLarge
-                                )
-                            },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyLarge,
-                            colors = TextFieldDefaults.colors(
-                                focusedContainerColor = Color.Transparent,
-                                unfocusedContainerColor = Color.Transparent,
-                                focusedIndicatorColor = Color.Transparent,
-                                unfocusedIndicatorColor = Color.Transparent
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    } else {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            BasicTextField(
+                                value = uiState.searchQuery,
+                                onValueChange = { onIntent(MainUiIntent.UpdateSearchQuery(it)) },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    color = MaterialTheme.colorScheme.onBackground
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                decorationBox = { innerTextField ->
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        if (uiState.searchQuery.isEmpty()) {
+                                            Text(
+                                                text = stringResource(R.string.search_placeholder),
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchFocusRequester)
+                            )
+                        }
+                    } else if (uiState.isArchiveView) {
                         Text(
-                            text = stringResource(R.string.app_name),
+                            text = stringResource(R.string.archive_title),
                             style = MaterialTheme.typography.titleLarge
                         )
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_ideary_logo),
+                                contentDescription = null,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                        }
                     }
                 },
                 actions = {
@@ -199,11 +294,19 @@ fun MainScreenContent(
                                 contentDescription = stringResource(R.string.cd_search)
                             )
                         }
-                        IconButton(onClick = { onIntent(MainUiIntent.OpenSettings(true)) }) {
-                            Icon(
-                                imageVector = Icons.Outlined.Settings,
-                                contentDescription = stringResource(R.string.cd_settings)
-                            )
+                        if (!uiState.isArchiveView) {
+                            IconButton(onClick = { onIntent(MainUiIntent.SetArchiveView(true)) }) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_archive_outlined),
+                                    contentDescription = stringResource(R.string.cd_open_archive)
+                                )
+                            }
+                            IconButton(onClick = { onIntent(MainUiIntent.OpenSettings(true)) }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Settings,
+                                    contentDescription = stringResource(R.string.cd_settings)
+                                )
+                            }
                         }
                     }
                 },
@@ -216,34 +319,83 @@ fun MainScreenContent(
             )
         },
         bottomBar = {
-            BottomInputBar(
-                inputText = uiState.inputText,
-                onInputChange = { onIntent(MainUiIntent.UpdateInput(it)) },
-                onSendClick = { onIntent(MainUiIntent.SubmitNote) },
-                isInputValid = uiState.isInputValid,
-                showCharacterCount = uiState.preferences.showCharacterCount,
-                characterCount = uiState.characterCount,
-                maxCharacters = uiState.maxCharacters
-            )
+            if (!uiState.isArchiveView) {
+                BottomInputBar(
+                    inputText = uiState.inputText,
+                    onInputChange = { onIntent(MainUiIntent.UpdateInput(it)) },
+                    onSendClick = { onIntent(MainUiIntent.SubmitNote) },
+                    isInputValid = uiState.isInputValid,
+                    showCharacterCount = uiState.preferences.showCharacterCount,
+                    characterCount = uiState.characterCount,
+                    maxCharacters = uiState.maxCharacters,
+                    isTaskMode = uiState.isTaskInputMode,
+                    onToggleMode = { onIntent(MainUiIntent.ToggleInputMode) }
+                )
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
-        NoteStream(
-            notes = displayedNotes,
-            onTogglePin = { onIntent(MainUiIntent.TogglePin(it)) },
-            onCopy = { note -> onIntent(MainUiIntent.CopyNote(note)) },
-            onShare = shareNote,
-            onDelete = { note -> onIntent(MainUiIntent.DeleteNote(note)) },
-            onOpenDetail = { onIntent(MainUiIntent.OpenNoteDetail(it)) },
-            listState = listState,
-            isFilteredEmpty = uiState.isSearchActive && trimmedQuery.isNotEmpty(),
-            contentPadding = PaddingValues(
-                top = innerPadding.calculateTopPadding() + 8.dp,
-                bottom = innerPadding.calculateBottomPadding() + 8.dp,
-                start = 16.dp,
-                end = 16.dp
+        val hasActiveItems = remember(uiState.notes) { uiState.notes.any { !it.isArchived } }
+        val showFilterBar = !uiState.isArchiveView &&
+            (hasActiveItems || uiState.selectedFilter != StreamFilter.ALL)
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (showFilterBar) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(
+                            top = innerPadding.calculateTopPadding() + 4.dp,
+                            start = 16.dp,
+                            end = 16.dp,
+                            bottom = 4.dp
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StreamFilter.entries.forEach { filter ->
+                        val labelRes = when (filter) {
+                            StreamFilter.ALL -> R.string.filter_all
+                            StreamFilter.NOTES -> R.string.filter_notes
+                            StreamFilter.TASKS -> R.string.filter_tasks
+                        }
+                        FilterChip(
+                            selected = uiState.selectedFilter == filter,
+                            onClick = { onIntent(MainUiIntent.SelectFilter(filter)) },
+                            label = { Text(stringResource(labelRes)) }
+                        )
+                    }
+                }
+            }
+
+            NoteStream(
+                notes = displayedNotes,
+                onTogglePin = { onIntent(MainUiIntent.TogglePin(it)) },
+                onCopy = { note -> onIntent(MainUiIntent.CopyNote(note)) },
+                onShare = shareNote,
+                onDelete = { note -> onIntent(MainUiIntent.DeleteNote(note)) },
+                onOpenDetail = { onIntent(MainUiIntent.OpenNoteDetail(it)) },
+                onToggleCompleted = { onIntent(MainUiIntent.ToggleTaskCompleted(it)) },
+                onToggleArchive = { note ->
+                    if (note.isArchived) {
+                        onIntent(MainUiIntent.UnarchiveNote(note))
+                    } else {
+                        onIntent(MainUiIntent.ArchiveNote(note))
+                    }
+                },
+                listState = listState,
+                isFilteredEmpty = uiState.isSearchActive && trimmedQuery.isNotEmpty(),
+                isArchiveView = uiState.isArchiveView,
+                selectedFilter = uiState.selectedFilter,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(
+                    top = if (showFilterBar) 4.dp else innerPadding.calculateTopPadding() + 8.dp,
+                    bottom = innerPadding.calculateBottomPadding() + 8.dp,
+                    start = 16.dp,
+                    end = 16.dp
+                )
             )
-        )
+        }
 
         // Detail dialog popup on long-press or tap
         uiState.activeDetailNote?.let { detailNote ->
@@ -254,7 +406,15 @@ fun MainScreenContent(
                 onCopy = { note -> onIntent(MainUiIntent.CopyNote(note)) },
                 onShare = shareNote,
                 onSaveEdit = { noteId, content -> onIntent(MainUiIntent.UpdateNote(noteId, content)) },
-                onDelete = { note -> onIntent(MainUiIntent.DeleteNote(note)) }
+                onDelete = { note -> onIntent(MainUiIntent.DeleteNote(note)) },
+                onToggleCompleted = { onIntent(MainUiIntent.ToggleTaskCompleted(it)) },
+                onToggleArchive = { note ->
+                    if (note.isArchived) {
+                        onIntent(MainUiIntent.UnarchiveNote(note))
+                    } else {
+                        onIntent(MainUiIntent.ArchiveNote(note))
+                    }
+                }
             )
         }
 

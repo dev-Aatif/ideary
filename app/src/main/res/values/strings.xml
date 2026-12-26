@@ -1,32 +1,58 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Ideary</string>
-    <string name="app_description">Minimal, friction-free idea capture with complete offline local storage.</string>
+    <string name="app_description">Minimal, friction-free idea capture. Notes and preferences are stored 100% offline, with optional GitHub Releases update checks.</string>
     <string name="app_version_format">%1$s v%2$s</string>
 
     <!-- Main Screen & Search -->
     <string name="cd_settings">Settings</string>
     <string name="cd_search">Search ideas</string>
     <string name="cd_close_search">Close search</string>
+    <string name="cd_open_archive">Open archive</string>
+    <string name="cd_navigate_back">Back</string>
+    <string name="archive_title">Archive</string>
     <string name="search_placeholder">Search ideas…</string>
     <string name="empty_search_title">No matching ideas</string>
     <string name="empty_search_subtitle">Try a different keyword or clear the search filter.</string>
 
+    <!-- Stream Filters -->
+    <string name="filter_all">All</string>
+    <string name="filter_notes">Notes</string>
+    <string name="filter_tasks">Tasks</string>
+
     <!-- Empty State -->
     <string name="empty_stream_title">No ideas captured yet</string>
     <string name="empty_stream_subtitle">Capture your thoughts below in under 300 characters.</string>
+    <string name="empty_notes_title">No notes yet</string>
+    <string name="empty_notes_subtitle">Capture a quick idea below in under 300 characters.</string>
+    <string name="empty_tasks_title">No tasks yet</string>
+    <string name="empty_tasks_subtitle">Switch the input bar to task mode to add a to-do.</string>
+    <string name="empty_archive_title">Archive is empty</string>
+    <string name="empty_archive_subtitle">Archived ideas and completed tasks will appear here.</string>
 
     <!-- Bottom Input Bar -->
     <string name="input_placeholder">Capture an idea…</string>
+    <string name="input_placeholder_task">Add a task…</string>
     <string name="cd_send_idea">Send idea</string>
+    <string name="cd_send_task">Add task</string>
+    <string name="cd_toggle_task_mode">Switch to task mode</string>
+    <string name="cd_toggle_note_mode">Switch to note mode</string>
+    <string name="mode_note">Note</string>
+    <string name="mode_task">Task</string>
     <string name="char_counter_format">%1$d / %2$d</string>
+    <string name="error_char_limit_exceeded">Character limit of %1$d exceeded</string>
 
     <!-- Note Card & Options Menu -->
+    <string name="card_task_status_format">· %1$s</string>
     <string name="cd_pinned_note">Pinned note</string>
     <string name="cd_note_actions">Note actions menu</string>
     <string name="action_open_details">Open idea details</string>
     <string name="action_pin_idea">Pin idea</string>
     <string name="action_unpin_idea">Unpin idea</string>
+    <string name="action_mark_done">Mark done</string>
+    <string name="action_mark_undone">Mark as not done</string>
+    <string name="action_archive">Archive</string>
+    <string name="action_unarchive">Unarchive</string>
     <string name="action_copy_text">Copy text</string>
     <string name="action_share">Share</string>
     <string name="action_delete">Delete</string>
@@ -37,7 +63,11 @@
 
     <!-- Note Detail Dialog -->
     <string name="detail_title">Idea Details</string>
+    <string name="detail_title_task">Task Details</string>
     <string name="detail_pinned_chip">Pinned</string>
+    <string name="detail_task_chip">Task</string>
+    <string name="detail_done_chip">Done</string>
+    <string name="detail_archived_chip">Archived</string>
     <string name="detail_created_format">Created: %1$s</string>
     <plurals name="detail_chars_format">
         <item quantity="one">%1$d/%2$d char</item>
@@ -90,4 +120,11 @@
     <string name="update_action_open_settings">Open Settings</string>
     <string name="update_action_retry">Retry</string>
     <string name="update_action_close">Close</string>
+    <string name="update_install_launch_failed">Unable to open Android package installer</string>
+
+    <!-- App Shortcuts -->
+    <string name="shortcut_new_idea_short">New idea</string>
+    <string name="shortcut_new_idea_long">Capture a new idea</string>
+    <string name="shortcut_new_task_short">New task</string>
+    <string name="shortcut_new_task_long">Add a new task</string>
 </resources>

@@ -18,6 +18,7 @@ import com.ideary.app.core.domain.ValidationResult
 import com.ideary.app.core.model.DownloadProgress
 import com.ideary.app.core.model.Note
 import com.ideary.app.core.model.ReleaseInfo
+import com.ideary.app.core.model.StreamFilter
 import com.ideary.app.core.model.ThemeMode
 import com.ideary.app.core.model.UpdateState
 import com.ideary.app.core.model.UserPreferences
@@ -32,6 +33,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -44,6 +46,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 
 /**
  * MainViewModel is the central state holder and business logic coordinator for Ideary.
@@ -67,7 +70,8 @@ class MainViewModel(
     private val updateEngine: AppUpdateEngine? = null,
     private val timeProvider: TimeProvider = DefaultTimeProvider(),
     private val currentVersionName: String = "1.0.0",
-    private val canInstallPackages: () -> Boolean = { true }
+    private val canInstallPackages: () -> Boolean = { true },
+    private val fileExists: (String) -> Boolean = { File(it).exists() }
 ) : ViewModel() {
 
     private val scope = coroutineScope ?: viewModelScope
@@ -98,6 +102,12 @@ class MainViewModel(
         private set
 
     init {
+        if (updateEngine != null) {
+            scope.launch(ioDispatcher) {
+                runCatching { updateEngine.cleanupOldUpdates() }
+            }
+        }
+
         // Observe continuous reactive note stream
         scope.launch {
             noteRepository.observeNotes().collect { notes ->
@@ -141,10 +151,10 @@ class MainViewModel(
         if (handleImmediateIntent(intent)) return
 
         if (intent is MainUiIntent.SubmitNote) {
-            val draft = claimValidDraft() ?: return
+            val (draft, isTask) = claimValidDraft() ?: return
             scope.launch(ioDispatcher) {
                 ioMutex.withLock {
-                    persistSubmittedNote(draft)
+                    persistSubmittedNote(draft, isTask)
                 }
             }
             return
@@ -164,9 +174,9 @@ class MainViewModel(
         if (handleImmediateIntent(intent)) return
 
         if (intent is MainUiIntent.SubmitNote) {
-            val draft = claimValidDraft() ?: return
+            val (draft, isTask) = claimValidDraft() ?: return
             ioMutex.withLock {
-                persistSubmittedNote(draft)
+                persistSubmittedNote(draft, isTask)
             }
             return
         }
@@ -194,11 +204,53 @@ class MainViewModel(
                 return true
             }
 
+            is MainUiIntent.ToggleInputMode -> {
+                _uiState.update { current ->
+                    current.copy(isTaskInputMode = !current.isTaskInputMode)
+                }
+                return true
+            }
+
+            is MainUiIntent.SetInputMode -> {
+                _uiState.update { current ->
+                    current.copy(isTaskInputMode = intent.isTask)
+                }
+                return true
+            }
+
+            is MainUiIntent.SelectFilter -> {
+                _uiState.update { current ->
+                    val nextTaskMode = when (intent.filter) {
+                        StreamFilter.TASKS -> true
+                        StreamFilter.NOTES -> false
+                        StreamFilter.ALL -> current.isTaskInputMode
+                    }
+                    current.copy(
+                        selectedFilter = intent.filter,
+                        isTaskInputMode = nextTaskMode
+                    )
+                }
+                return true
+            }
+
+            is MainUiIntent.SetArchiveView -> {
+                _uiState.update { current ->
+                    current.copy(
+                        isArchiveView = intent.active,
+                        isSearchActive = false,
+                        searchQuery = ""
+                    )
+                }
+                return true
+            }
+
             is MainUiIntent.CopyNote -> {
                 lastCopiedText = intent.note.content
                 clipboardFacade?.copyText(intent.note.content)
                 _uiState.update { current ->
-                    current.withMessage("Idea copied to clipboard")
+                    current.withMessage(
+                        if (intent.note.isTask) "Task copied to clipboard" else "Idea copied to clipboard"
+                    )
                 }
                 return true
             }
@@ -226,7 +278,11 @@ class MainViewModel(
 
             is MainUiIntent.ClearMessage -> {
                 _uiState.update { current ->
-                    current.copy(userMessage = null, undoableNote = null)
+                    current.copy(
+                        userMessage = null,
+                        undoableNote = null,
+                        undoableArchiveNote = null
+                    )
                 }
                 return true
             }
@@ -294,10 +350,10 @@ class MainViewModel(
     }
 
     /**
-     * Atomically validates and claims the current input draft so rapid double-taps
+     * Atomically validates and claims the current input draft and mode so rapid double-taps
      * cannot submit duplicate notes before persistence completes.
      */
-    private fun claimValidDraft(): String? {
+    private fun claimValidDraft(): Pair<String, Boolean>? {
         val previous = _uiState.getAndUpdate { current ->
             if (validator.isValid(current.inputText)) {
                 current.copy(
@@ -309,11 +365,15 @@ class MainViewModel(
                 current
             }
         }
-        return previous.inputText.takeIf { validator.isValid(it) }
+        return if (validator.isValid(previous.inputText)) {
+            previous.inputText to previous.isTaskInputMode
+        } else {
+            null
+        }
     }
 
-    private suspend fun persistSubmittedNote(draft: String) {
-        val result = noteRepository.createNote(draft)
+    private suspend fun persistSubmittedNote(draft: String, isTask: Boolean) {
+        val result = noteRepository.createNote(draft, isTask = isTask)
         result.onSuccess { createdNote ->
             _uiState.update { current ->
                 val nextNotes = if (current.notes.any { it.id == createdNote.id }) {
@@ -333,9 +393,9 @@ class MainViewModel(
                         inputText = draft,
                         characterCount = draft.length,
                         isInputValid = validator.isValid(draft)
-                    ).withMessage("Failed to save idea")
+                    ).withMessage(if (isTask) "Failed to save task" else "Failed to save idea")
                 } else {
-                    current.withMessage("Failed to save idea")
+                    current.withMessage(if (isTask) "Failed to save task" else "Failed to save idea")
                 }
             }
         }
@@ -377,17 +437,22 @@ class MainViewModel(
             is MainUiIntent.TogglePin -> {
                 noteRepository.togglePin(intent.noteId)
                     .onSuccess {
-                        _uiState.update { current ->
-                            val updatedNotes = current.notes.map { note ->
-                                if (note.id == intent.noteId) note.copy(isPinned = !note.isPinned) else note
-                            }.sortedWith(NOTE_COMPARATOR)
-                            val updatedDetail = current.activeDetailNote?.let { detail ->
-                                updatedNotes.find { it.id == detail.id }
+                        val updated = noteRepository.getNoteById(intent.noteId)
+                        if (updated != null) {
+                            _uiState.update { current ->
+                                val updatedNotes = current.notes.map { note ->
+                                    if (note.id == updated.id) updated else note
+                                }.sortedWith(NOTE_COMPARATOR)
+                                val updatedDetail = if (current.activeDetailNote?.id == updated.id) {
+                                    updated
+                                } else {
+                                    current.activeDetailNote
+                                }
+                                current.copy(
+                                    notes = updatedNotes,
+                                    activeDetailNote = updatedDetail
+                                )
                             }
-                            current.copy(
-                                notes = updatedNotes,
-                                activeDetailNote = updatedDetail
-                            )
                         }
                     }
                     .onFailure { error ->
@@ -395,6 +460,79 @@ class MainViewModel(
                             _uiState.update { current ->
                                 current.withMessage("Failed to update pin")
                             }
+                        }
+                    }
+            }
+
+            is MainUiIntent.ToggleTaskCompleted -> {
+                noteRepository.toggleCompleted(intent.noteId)
+                    .onSuccess {
+                        val updated = noteRepository.getNoteById(intent.noteId)
+                        if (updated != null) {
+                            _uiState.update { current ->
+                                val updatedNotes = current.notes.map { note ->
+                                    if (note.id == updated.id) updated else note
+                                }.sortedWith(NOTE_COMPARATOR)
+                                val updatedDetail = if (current.activeDetailNote?.id == updated.id) {
+                                    updated
+                                } else {
+                                    current.activeDetailNote
+                                }
+                                current.copy(
+                                    notes = updatedNotes,
+                                    activeDetailNote = updatedDetail
+                                )
+                            }
+                        }
+                    }
+                    .onFailure { error ->
+                        if (error !is NoSuchElementException) {
+                            _uiState.update { current ->
+                                current.withMessage("Failed to update task status")
+                            }
+                        }
+                    }
+            }
+
+            is MainUiIntent.ArchiveNote -> {
+                noteRepository.setArchived(intent.note.id, isArchived = true)
+                    .onSuccess {
+                        _uiState.update { current ->
+                            val updatedNotes = current.notes.map { note ->
+                                if (note.id == intent.note.id) note.copy(isArchived = true) else note
+                            }.sortedWith(NOTE_COMPARATOR)
+                            current.copy(
+                                notes = updatedNotes,
+                                activeDetailNote = if (current.activeDetailNote?.id == intent.note.id) null else current.activeDetailNote
+                            ).withMessage(
+                                message = if (intent.note.isTask) "Task archived" else "Idea archived",
+                                undoArchiveNote = intent.note
+                            )
+                        }
+                    }
+                    .onFailure {
+                        _uiState.update { current ->
+                            current.withMessage("Failed to archive")
+                        }
+                    }
+            }
+
+            is MainUiIntent.UnarchiveNote -> {
+                noteRepository.setArchived(intent.note.id, isArchived = false)
+                    .onSuccess {
+                        _uiState.update { current ->
+                            val updatedNotes = current.notes.map { note ->
+                                if (note.id == intent.note.id) note.copy(isArchived = false) else note
+                            }.sortedWith(NOTE_COMPARATOR)
+                            current.copy(
+                                notes = updatedNotes,
+                                activeDetailNote = if (current.activeDetailNote?.id == intent.note.id) null else current.activeDetailNote
+                            ).withMessage("Restored from archive")
+                        }
+                    }
+                    .onFailure {
+                        _uiState.update { current ->
+                            current.withMessage("Failed to restore from archive")
                         }
                     }
             }
@@ -497,10 +635,15 @@ class MainViewModel(
         }
     }
 
-    private fun MainUiState.withMessage(message: String, undoNote: Note? = null): MainUiState = copy(
+    private fun MainUiState.withMessage(
+        message: String,
+        undoNote: Note? = null,
+        undoArchiveNote: Note? = null
+    ): MainUiState = copy(
         userMessage = message,
         messageId = messageId + 1L,
-        undoableNote = undoNote
+        undoableNote = undoNote,
+        undoableArchiveNote = undoArchiveNote
     )
 
     private fun launchUpdateCheck(isManual: Boolean) {
@@ -512,8 +655,10 @@ class MainViewModel(
         if (engine == null) {
             if (isManual) {
                 _uiState.update { current ->
-                    current.copy(updateState = UpdateState.UpToDate(currentVersionName))
-                        .withMessage("You're on the latest version (v$currentVersionName)")
+                    current.copy(
+                        updateState = UpdateState.UpToDate(currentVersionName),
+                        isUpdateDialogVisible = false
+                    ).withMessage("You're on the latest version (v$currentVersionName)")
                 }
             }
             return
@@ -540,7 +685,10 @@ class MainViewModel(
                 } else {
                     latestDiscoveredRelease = null
                     _uiState.update { current ->
-                        val next = current.copy(updateState = UpdateState.UpToDate(currentVersionName))
+                        val next = current.copy(
+                            updateState = UpdateState.UpToDate(currentVersionName),
+                            isUpdateDialogVisible = false
+                        )
                         if (isManual) next.withMessage("You're on the latest version (v$currentVersionName)") else next
                     }
                 }
@@ -640,15 +788,18 @@ class MainViewModel(
     }
 
     private fun cancelActiveUpdateDownload() {
-        updateJob?.cancel()
+        val jobToCancel = updateJob
         updateJob = null
-        updateEngine?.cleanupOldUpdates()
         val release = latestDiscoveredRelease
         _uiState.update { current ->
             current.copy(
                 updateState = if (release != null) UpdateState.Available(release) else UpdateState.Idle,
                 isUpdateDialogVisible = false
             )
+        }
+        scope.launch(ioDispatcher) {
+            jobToCancel?.cancelAndJoin()
+            runCatching { updateEngine?.cleanupOldUpdates() }
         }
     }
 
@@ -657,6 +808,17 @@ class MainViewModel(
             is UpdateState.ReadyToInstall -> state.release to state.apkFilePath
             is UpdateState.PermissionRequired -> state.release to state.apkFilePath
             else -> return
+        }
+        if (!fileExists(apkPath)) {
+            latestDiscoveredRelease = release
+            _uiState.update { current ->
+                current.copy(
+                    updateState = UpdateState.Available(release),
+                    isUpdateDialogVisible = true,
+                    pendingInstallApkPath = null
+                ).withMessage("Downloaded update was cleared from cache. Please download again.")
+            }
+            return
         }
         if (canInstallPackages()) {
             _uiState.update { current ->

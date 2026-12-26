@@ -32,7 +32,16 @@ data class NoteEntity(
     val createdAt: Long,
 
     @ColumnInfo(name = "is_pinned")
-    val isPinned: Boolean = false
+    val isPinned: Boolean = false,
+
+    @ColumnInfo(name = "is_task", defaultValue = "0")
+    val isTask: Boolean = false,
+
+    @ColumnInfo(name = "is_completed", defaultValue = "0")
+    val isCompleted: Boolean = false,
+
+    @ColumnInfo(name = "is_archived", defaultValue = "0")
+    val isArchived: Boolean = false
 ) {
     /**
      * Converts this database entity to an immutable domain [Note].
@@ -41,7 +50,10 @@ data class NoteEntity(
         id = id,
         content = content,
         createdAt = createdAt,
-        isPinned = isPinned
+        isPinned = isPinned,
+        isTask = isTask,
+        isCompleted = isCompleted,
+        isArchived = isArchived
     )
 
     companion object {
@@ -52,7 +64,10 @@ data class NoteEntity(
             id = note.id,
             content = note.content,
             createdAt = note.createdAt,
-            isPinned = note.isPinned
+            isPinned = note.isPinned,
+            isTask = note.isTask,
+            isCompleted = note.isCompleted,
+            isArchived = note.isArchived
         )
     }
 }

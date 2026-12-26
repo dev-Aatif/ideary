@@ -34,6 +34,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ideary.app.R
@@ -60,27 +61,39 @@ fun NoteCard(
     onDelete: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onShare: () -> Unit = {}
+    onShare: () -> Unit = {},
+    onToggleCompleted: () -> Unit = {},
+    onToggleArchive: () -> Unit = {}
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
     val openDetailsLabel = stringResource(R.string.action_open_details)
     val pinActionLabel = stringResource(if (note.isPinned) R.string.action_unpin_idea else R.string.action_pin_idea)
+    val doneActionLabel = stringResource(if (note.isCompleted) R.string.action_mark_undone else R.string.action_mark_done)
+    val archiveActionLabel = stringResource(if (note.isArchived) R.string.action_unarchive else R.string.action_archive)
     val copyActionLabel = stringResource(R.string.action_copy_text)
     val shareActionLabel = stringResource(R.string.action_share)
     val deleteActionLabel = stringResource(R.string.action_delete)
+
+    val a11yActions = buildList {
+        if (note.isTask) {
+            add(CustomAccessibilityAction(doneActionLabel) { onToggleCompleted(); true })
+        }
+        if (!note.isArchived) {
+            add(CustomAccessibilityAction(pinActionLabel) { onTogglePin(); true })
+        }
+        add(CustomAccessibilityAction(copyActionLabel) { onCopy(); true })
+        add(CustomAccessibilityAction(shareActionLabel) { onShare(); true })
+        add(CustomAccessibilityAction(archiveActionLabel) { onToggleArchive(); true })
+        add(CustomAccessibilityAction(deleteActionLabel) { onDelete(); true })
+    }
 
     Card(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .semantics {
-                customActions = listOf(
-                    CustomAccessibilityAction(pinActionLabel) { onTogglePin(); true },
-                    CustomAccessibilityAction(copyActionLabel) { onCopy(); true },
-                    CustomAccessibilityAction(shareActionLabel) { onShare(); true },
-                    CustomAccessibilityAction(deleteActionLabel) { onDelete(); true }
-                )
+                customActions = a11yActions
             }
             .combinedClickable(
                 onClickLabel = openDetailsLabel,
@@ -89,13 +102,13 @@ fun NoteCard(
             ),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (note.isPinned) {
+            containerColor = if (note.isPinned && !note.isArchived) {
                 MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f)
             } else {
                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
             }
         ),
-        border = if (note.isPinned) {
+        border = if (note.isPinned && !note.isArchived) {
             BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f))
         } else {
             BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
@@ -104,23 +117,71 @@ fun NoteCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, top = 16.dp, end = 4.dp, bottom = 4.dp)
+                .padding(
+                    start = if (note.isTask) 4.dp else 16.dp,
+                    top = if (note.isTask) 8.dp else 16.dp,
+                    end = 4.dp,
+                    bottom = 4.dp
+                )
         ) {
-            // Note content
-            Text(
-                text = note.content,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(end = 12.dp)
-            )
+            if (note.isTask) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    IconButton(
+                        onClick = onToggleCompleted,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                if (note.isCompleted) R.drawable.ic_check_circle_filled else R.drawable.ic_radio_button_unchecked
+                            ),
+                            contentDescription = doneActionLabel,
+                            tint = if (note.isCompleted) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Text(
+                        text = note.content,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            textDecoration = if (note.isCompleted) TextDecoration.LineThrough else TextDecoration.None
+                        ),
+                        color = if (note.isCompleted) {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(top = 12.dp, bottom = 4.dp)
+                    )
+                }
+            } else {
+                // Note content
+                Text(
+                    text = note.content,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 12.dp)
+                )
+            }
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Footer row: Pin indicator, timestamp, and 48dp 3-dot menu target
+            // Footer row: Pin/Task indicator, timestamp, and 48dp 3-dot menu target
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = if (note.isTask) 12.dp else 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -129,7 +190,7 @@ fun NoteCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (note.isPinned) {
+                    if (note.isPinned && !note.isArchived) {
                         Icon(
                             painter = painterResource(R.drawable.ic_push_pin_filled),
                             contentDescription = stringResource(R.string.cd_pinned_note),
@@ -143,6 +204,21 @@ fun NoteCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    if (note.isTask) {
+                        val taskStatus = stringResource(
+                            if (note.isCompleted) R.string.detail_done_chip else R.string.detail_task_chip
+                        )
+                        Text(
+                            text = stringResource(R.string.card_task_status_format, taskStatus),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (note.isCompleted) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
                 }
 
                 Box {
@@ -176,6 +252,17 @@ fun NoteCard(
                         onDelete = {
                             menuExpanded = false
                             onDelete()
+                        },
+                        isTask = note.isTask,
+                        isCompleted = note.isCompleted,
+                        onToggleCompleted = {
+                            menuExpanded = false
+                            onToggleCompleted()
+                        },
+                        isArchived = note.isArchived,
+                        onToggleArchive = {
+                            menuExpanded = false
+                            onToggleArchive()
                         }
                     )
                 }

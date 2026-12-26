@@ -5,6 +5,7 @@ import com.ideary.app.core.data.repository.NoteRepository
 import com.ideary.app.core.data.repository.PreferencesRepository
 import com.ideary.app.core.domain.DefaultNoteValidator
 import com.ideary.app.core.model.Note
+import com.ideary.app.core.model.StreamFilter
 import com.ideary.app.core.model.ThemeMode
 import com.ideary.app.core.model.UserPreferences
 import com.ideary.app.presentation.clipboard.TestClipboardManagerFacade
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -737,6 +739,150 @@ class MainViewModelTest {
         assertFalse(viewModel.uiState.value.isSearchActive)
         assertEquals("", viewModel.uiState.value.searchQuery)
     }
+
+    @Test
+    fun todoMode_submitTask_and_toggleCompleted_updatesStateAndDetail() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val repo = TestNoteRepository()
+        val viewModel = createViewModel(
+            noteRepo = repo,
+            testScope = backgroundScope,
+            dispatcher = dispatcher
+        )
+
+        assertFalse(viewModel.uiState.value.isTaskInputMode)
+        viewModel.onIntent(MainUiIntent.ToggleInputMode)
+        assertTrue(viewModel.uiState.value.isTaskInputMode)
+
+        viewModel.dispatch(MainUiIntent.UpdateInput("Buy warm bone notebook"))
+        viewModel.dispatch(MainUiIntent.SubmitNote)
+
+        val created = viewModel.uiState.value.notes.single()
+        assertTrue(created.isTask)
+        assertFalse(created.isCompleted)
+        assertFalse(created.isArchived)
+
+        viewModel.onIntent(MainUiIntent.OpenNoteDetail(created))
+        viewModel.dispatch(MainUiIntent.ToggleTaskCompleted(created.id))
+
+        val completed = viewModel.uiState.value.notes.single()
+        assertTrue(completed.isCompleted)
+        assertTrue(viewModel.uiState.value.activeDetailNote!!.isCompleted)
+
+        viewModel.onIntent(MainUiIntent.SetInputMode(false))
+        assertFalse(viewModel.uiState.value.isTaskInputMode)
+    }
+
+    @Test
+    fun archiveAndUnarchive_updatesNoteStateAndExposesUndo() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val existing = Note(id = 10L, content = "Review UX audit", createdAt = 1000L, isTask = true)
+        val repo = TestNoteRepository(initialNotes = listOf(existing))
+        val viewModel = createViewModel(
+            noteRepo = repo,
+            testScope = backgroundScope,
+            dispatcher = dispatcher
+        )
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+
+        viewModel.onIntent(MainUiIntent.OpenNoteDetail(existing))
+        viewModel.dispatch(MainUiIntent.ArchiveNote(existing))
+
+        val afterArchive = viewModel.uiState.value
+        assertTrue(afterArchive.notes.single().isArchived)
+        assertNull(afterArchive.activeDetailNote)
+        assertEquals(existing, afterArchive.undoableArchiveNote)
+        assertEquals("Task archived", afterArchive.userMessage)
+
+        viewModel.dispatch(MainUiIntent.UnarchiveNote(existing))
+        val afterUnarchive = viewModel.uiState.value
+        assertFalse(afterUnarchive.notes.single().isArchived)
+        assertEquals("Restored from archive", afterUnarchive.userMessage)
+    }
+
+    @Test
+    fun selectFilter_and_setArchiveView_updatesStateAndClearsSearch() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val viewModel = createViewModel(
+            testScope = backgroundScope,
+            dispatcher = dispatcher
+        )
+
+        viewModel.onIntent(MainUiIntent.SelectFilter(StreamFilter.TASKS))
+        assertEquals(StreamFilter.TASKS, viewModel.uiState.value.selectedFilter)
+        assertTrue(viewModel.uiState.value.isTaskInputMode)
+
+        viewModel.onIntent(MainUiIntent.SetSearchActive(true))
+        viewModel.onIntent(MainUiIntent.UpdateSearchQuery("milk"))
+        viewModel.onIntent(MainUiIntent.SetArchiveView(true))
+
+        val archiveState = viewModel.uiState.value
+        assertTrue(archiveState.isArchiveView)
+        assertFalse(archiveState.isSearchActive)
+        assertEquals("", archiveState.searchQuery)
+    }
+
+    @Test
+    fun selectFilter_syncsTaskInputModeForTasksAndNotes_preservesForAll() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val viewModel = createViewModel(
+            testScope = backgroundScope,
+            dispatcher = dispatcher
+        )
+
+        assertFalse(viewModel.uiState.value.isTaskInputMode)
+
+        viewModel.onIntent(MainUiIntent.SelectFilter(StreamFilter.TASKS))
+        assertEquals(StreamFilter.TASKS, viewModel.uiState.value.selectedFilter)
+        assertTrue(viewModel.uiState.value.isTaskInputMode)
+
+        viewModel.onIntent(MainUiIntent.SelectFilter(StreamFilter.ALL))
+        assertEquals(StreamFilter.ALL, viewModel.uiState.value.selectedFilter)
+        assertTrue(viewModel.uiState.value.isTaskInputMode)
+
+        viewModel.onIntent(MainUiIntent.SelectFilter(StreamFilter.NOTES))
+        assertEquals(StreamFilter.NOTES, viewModel.uiState.value.selectedFilter)
+        assertFalse(viewModel.uiState.value.isTaskInputMode)
+
+        viewModel.onIntent(MainUiIntent.SelectFilter(StreamFilter.ALL))
+        assertEquals(StreamFilter.ALL, viewModel.uiState.value.selectedFilter)
+        assertFalse(viewModel.uiState.value.isTaskInputMode)
+    }
+
+    @Test
+    fun togglePinAndTaskCompleted_withEagerReactiveEmissions_doNotDoubleFlip() = runTest(UnconfinedTestDispatcher()) {
+        val eagerDispatcher = UnconfinedTestDispatcher(testScheduler)
+        val repo = TestNoteRepository()
+        val viewModel = createViewModel(
+            noteRepo = repo,
+            testScope = backgroundScope,
+            dispatcher = eagerDispatcher
+        )
+
+        viewModel.dispatch(MainUiIntent.SetInputMode(true))
+        viewModel.dispatch(MainUiIntent.UpdateInput("Eager Room task"))
+        viewModel.dispatch(MainUiIntent.SubmitNote)
+
+        val task = viewModel.uiState.value.notes.single()
+        viewModel.dispatch(MainUiIntent.OpenNoteDetail(task))
+
+        viewModel.dispatch(MainUiIntent.TogglePin(task.id))
+        assertTrue(viewModel.uiState.value.notes.single().isPinned)
+        assertTrue(viewModel.uiState.value.activeDetailNote!!.isPinned)
+
+        viewModel.dispatch(MainUiIntent.ToggleTaskCompleted(task.id))
+        assertTrue(viewModel.uiState.value.notes.single().isCompleted)
+        assertTrue(viewModel.uiState.value.activeDetailNote!!.isCompleted)
+
+        viewModel.dispatch(MainUiIntent.TogglePin(task.id))
+        assertFalse(viewModel.uiState.value.notes.single().isPinned)
+        assertFalse(viewModel.uiState.value.activeDetailNote!!.isPinned)
+
+        viewModel.dispatch(MainUiIntent.ToggleTaskCompleted(task.id))
+        assertFalse(viewModel.uiState.value.notes.single().isCompleted)
+        assertFalse(viewModel.uiState.value.activeDetailNote!!.isCompleted)
+    }
 }
 
 // =========================================================================================
@@ -765,7 +911,10 @@ private class TestNoteRepository(
 
     override suspend fun getNoteById(id: Long): Note? = _notesFlow.value.find { it.id == id }
 
-    override suspend fun createNote(content: String): Result<Note> {
+    override suspend fun createNote(content: String): Result<Note> =
+        createNote(content, isTask = false)
+
+    override suspend fun createNote(content: String, isTask: Boolean): Result<Note> {
         if (failCreate) {
             return Result.failure(IllegalStateException("Simulated insert failure"))
         }
@@ -779,7 +928,10 @@ private class TestNoteRepository(
             id = nextId++,
             content = content,
             createdAt = System.currentTimeMillis(),
-            isPinned = false
+            isPinned = false,
+            isTask = isTask,
+            isCompleted = false,
+            isArchived = false
         )
         _notesFlow.value = sortNotes(_notesFlow.value + note)
         return Result.success(note)
@@ -807,6 +959,28 @@ private class TestNoteRepository(
 
         val updated = currentList.map {
             if (it.id == id) it.copy(isPinned = !it.isPinned) else it
+        }
+        _notesFlow.value = sortNotes(updated)
+        return Result.success(Unit)
+    }
+
+    override suspend fun toggleCompleted(id: Long): Result<Unit> {
+        val currentList = _notesFlow.value
+        currentList.find { it.id == id }
+            ?: return Result.failure(NoSuchElementException("Note with id $id not found"))
+        val updated = currentList.map {
+            if (it.id == id) it.copy(isCompleted = !it.isCompleted) else it
+        }
+        _notesFlow.value = sortNotes(updated)
+        return Result.success(Unit)
+    }
+
+    override suspend fun setArchived(id: Long, isArchived: Boolean): Result<Unit> {
+        val currentList = _notesFlow.value
+        currentList.find { it.id == id }
+            ?: return Result.failure(NoSuchElementException("Note with id $id not found"))
+        val updated = currentList.map {
+            if (it.id == id) it.copy(isArchived = isArchived) else it
         }
         _notesFlow.value = sortNotes(updated)
         return Result.success(Unit)

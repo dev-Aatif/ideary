@@ -5,6 +5,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.os.Build
+import androidx.core.content.pm.PackageInfoCompat
 import java.io.File
 import java.security.MessageDigest
 
@@ -30,12 +31,19 @@ class AndroidApkSignatureVerifier(
         val archiveInfo = getArchivePackageInfo(pm, apkFile.absolutePath) ?: return false
 
         if (archiveInfo.packageName != context.packageName) return false
+        if (PackageInfoCompat.getLongVersionCode(archiveInfo) < PackageInfoCompat.getLongVersionCode(installedInfo)) {
+            return false
+        }
 
-        val installedCerts = extractSignerSha256Set(installedInfo)
-        val archiveCerts = extractSignerSha256Set(archiveInfo)
-        if (installedCerts.isEmpty() || archiveCerts.isEmpty()) return false
+        val installedSigners = extractSignerInfo(installedInfo)
+        val archiveSigners = extractSignerInfo(archiveInfo)
+        if (installedSigners.certs.isEmpty() || archiveSigners.certs.isEmpty()) return false
 
-        return archiveCerts.any { it in installedCerts }
+        return if (installedSigners.hasMultipleSigners || archiveSigners.hasMultipleSigners) {
+            archiveSigners.certs == installedSigners.certs
+        } else {
+            archiveSigners.certs.any { it in installedSigners.certs }
+        }
     }
 
     private fun getInstalledPackageInfo(pm: PackageManager): PackageInfo? {
@@ -60,23 +68,33 @@ class AndroidApkSignatureVerifier(
         }.getOrNull()
     }
 
-    private fun extractSignerSha256Set(packageInfo: PackageInfo): Set<String> {
-        val signatures: Array<out Signature>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val signingInfo = packageInfo.signingInfo ?: return emptySet()
-            if (signingInfo.hasMultipleSigners()) {
+    private fun extractSignerInfo(packageInfo: PackageInfo): SignerInfo {
+        val signatures: Array<out Signature>?
+        val hasMultipleSigners: Boolean
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = packageInfo.signingInfo ?: return SignerInfo(emptySet(), false)
+            hasMultipleSigners = signingInfo.hasMultipleSigners()
+            signatures = if (hasMultipleSigners) {
                 signingInfo.apkContentsSigners
             } else {
                 signingInfo.signingCertificateHistory
             }
         } else {
             @Suppress("DEPRECATION")
-            packageInfo.signatures
+            signatures = packageInfo.signatures
+            hasMultipleSigners = (signatures?.size ?: 0) > 1
         }
 
-        if (signatures.isNullOrEmpty()) return emptySet()
+        if (signatures.isNullOrEmpty()) return SignerInfo(emptySet(), hasMultipleSigners)
         val digest = MessageDigest.getInstance("SHA-256")
-        return signatures.map { sig ->
+        val certs = signatures.map { sig ->
             digest.digest(sig.toByteArray()).joinToString("") { byte -> "%02x".format(byte) }
         }.toSet()
+        return SignerInfo(certs = certs, hasMultipleSigners = hasMultipleSigners)
     }
+
+    private data class SignerInfo(
+        val certs: Set<String>,
+        val hasMultipleSigners: Boolean
+    )
 }

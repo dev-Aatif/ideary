@@ -12,7 +12,9 @@ import com.ideary.app.core.model.UpdateState
 import com.ideary.app.core.model.UserPreferences
 import com.ideary.app.core.update.AppUpdateEngine
 import com.ideary.app.presentation.state.MainUiIntent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +24,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -135,7 +138,8 @@ class MainViewModelUpdateTest {
             updateEngine = engine,
             timeProvider = FixedTimeProvider(50_000L),
             currentVersionName = "1.0.0",
-            canInstallPackages = { installGranted }
+            canInstallPackages = { installGranted },
+            fileExists = { true }
         )
 
         vm.onIntent(MainUiIntent.CheckForUpdates)
@@ -159,27 +163,204 @@ class MainViewModelUpdateTest {
         assertNull(vm.uiState.value.pendingInstallApkPath)
     }
 
+    @Test
+    fun init_cleansUpOldUpdatesAsynchronously() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val engine = FakeUpdateEngine(Result.success(null))
+        val prefs = FakePrefsRepo(UserPreferences(autoCheckUpdates = false))
+
+        MainViewModel(
+            noteRepository = EmptyNoteRepo(),
+            preferencesRepository = prefs,
+            ioDispatcher = dispatcher,
+            coroutineScope = backgroundScope,
+            updateEngine = engine,
+            timeProvider = FixedTimeProvider(50_000L),
+            currentVersionName = "1.0.0"
+        )
+
+        assertEquals(0, engine.cleanupCalls)
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+        assertEquals(1, engine.cleanupCalls)
+    }
+
+    @Test
+    fun cancelUpdateDownload_cancelsJobAndCleansUpAfterCancellation() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val events = mutableListOf<String>()
+        val engine = FakeUpdateEngine(
+            checkResult = Result.success(sampleRelease),
+            downloadFlowFactory = {
+                flow {
+                    emit(DownloadProgress.Progress(256L, 1024L))
+                    try {
+                        awaitCancellation()
+                    } catch (e: CancellationException) {
+                        events.add("cancelled")
+                        throw e
+                    }
+                }
+            },
+            onCleanup = { events.add("cleanup") }
+        )
+        val prefs = FakePrefsRepo(UserPreferences(autoCheckUpdates = false))
+
+        val vm = MainViewModel(
+            noteRepository = EmptyNoteRepo(),
+            preferencesRepository = prefs,
+            ioDispatcher = dispatcher,
+            coroutineScope = backgroundScope,
+            updateEngine = engine,
+            timeProvider = FixedTimeProvider(50_000L),
+            currentVersionName = "1.0.0"
+        )
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+        events.clear()
+
+        vm.onIntent(MainUiIntent.CheckForUpdates)
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.updateState is UpdateState.Available)
+
+        vm.onIntent(MainUiIntent.StartUpdateDownload)
+        testScheduler.runCurrent()
+        assertTrue(vm.uiState.value.updateState is UpdateState.Downloading)
+
+        vm.onIntent(MainUiIntent.CancelUpdateDownload)
+        assertTrue(vm.uiState.value.updateState is UpdateState.Available)
+        assertFalse(vm.uiState.value.isUpdateDialogVisible)
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+
+        assertEquals(listOf("cancelled", "cleanup"), events)
+    }
+
+    @Test
+    fun downloadErrorAndRetry_andUpToDateResetsDialogVisibility() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var shouldFailDownload = true
+        val engine = FakeUpdateEngine(
+            checkResult = Result.success(sampleRelease),
+            downloadFlowFactory = {
+                flow {
+                    if (shouldFailDownload) {
+                        throw RuntimeException("Network dropped")
+                    }
+                    emit(DownloadProgress.Verified("/tmp/cache/updates/ideary-update-1.1.0.apk"))
+                }
+            }
+        )
+        val prefs = FakePrefsRepo(UserPreferences(autoCheckUpdates = false))
+
+        val vm = MainViewModel(
+            noteRepository = EmptyNoteRepo(),
+            preferencesRepository = prefs,
+            ioDispatcher = dispatcher,
+            coroutineScope = backgroundScope,
+            updateEngine = engine,
+            timeProvider = FixedTimeProvider(50_000L),
+            currentVersionName = "1.0.0",
+            fileExists = { true }
+        )
+
+        vm.onIntent(MainUiIntent.CheckForUpdates)
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+        vm.onIntent(MainUiIntent.StartUpdateDownload)
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.updateState is UpdateState.Error)
+        assertTrue(vm.uiState.value.isUpdateDialogVisible)
+
+        shouldFailDownload = false
+        vm.onIntent(MainUiIntent.StartUpdateDownload)
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.updateState is UpdateState.ReadyToInstall)
+        assertEquals("/tmp/cache/updates/ideary-update-1.1.0.apk", vm.uiState.value.pendingInstallApkPath)
+
+        // When a subsequent manual check resolves to UpToDate, dialog visibility is reset to false
+        engine.checkResult = Result.success(null)
+        vm.onIntent(MainUiIntent.CheckForUpdates)
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.updateState is UpdateState.UpToDate)
+        assertFalse(vm.uiState.value.isUpdateDialogVisible)
+    }
+
+    @Test
+    fun requestInstallUpdate_evictedApk_revertsToAvailableWithMessage() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var apkExistsOnDisk = true
+        val engine = FakeUpdateEngine(
+            checkResult = Result.success(sampleRelease),
+            verifiedPath = "/tmp/cache/updates/ideary-update-1.1.0.apk"
+        )
+        val prefs = FakePrefsRepo(UserPreferences(autoCheckUpdates = false))
+
+        val vm = MainViewModel(
+            noteRepository = EmptyNoteRepo(),
+            preferencesRepository = prefs,
+            ioDispatcher = dispatcher,
+            coroutineScope = backgroundScope,
+            updateEngine = engine,
+            timeProvider = FixedTimeProvider(50_000L),
+            currentVersionName = "1.0.0",
+            canInstallPackages = { false },
+            fileExists = { apkExistsOnDisk }
+        )
+
+        vm.onIntent(MainUiIntent.CheckForUpdates)
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+        vm.onIntent(MainUiIntent.StartUpdateDownload)
+        testScheduler.runCurrent()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.updateState is UpdateState.PermissionRequired)
+
+        apkExistsOnDisk = false
+        vm.onIntent(MainUiIntent.RequestInstallUpdate)
+
+        val state = vm.uiState.value
+        assertEquals(UpdateState.Available(sampleRelease), state.updateState)
+        assertTrue(state.isUpdateDialogVisible)
+        assertNull(state.pendingInstallApkPath)
+        assertNotNull(state.userMessage)
+    }
+
     private class FixedTimeProvider(private val now: Long) : TimeProvider {
         override fun currentTimeMillis(): Long = now
     }
 
     private class FakeUpdateEngine(
-        private val checkResult: Result<ReleaseInfo?>,
-        private val verifiedPath: String = "/tmp/ideary.apk"
+        var checkResult: Result<ReleaseInfo?>,
+        private val verifiedPath: String = "/tmp/ideary.apk",
+        private val downloadFlowFactory: ((ReleaseInfo) -> Flow<DownloadProgress>)? = null,
+        private val onCleanup: (() -> Unit)? = null
     ) : AppUpdateEngine {
         var checkCalls = 0
+        var cleanupCalls = 0
 
         override suspend fun checkForUpdate(currentVersion: String): Result<ReleaseInfo?> {
             checkCalls++
             return checkResult
         }
 
-        override fun downloadAndVerifyApk(release: ReleaseInfo): Flow<DownloadProgress> = flow {
-            emit(DownloadProgress.Progress(512L, 1024L))
-            emit(DownloadProgress.Verified(verifiedPath))
-        }
+        override fun downloadAndVerifyApk(release: ReleaseInfo): Flow<DownloadProgress> =
+            downloadFlowFactory?.invoke(release) ?: flow {
+                emit(DownloadProgress.Progress(512L, 1024L))
+                emit(DownloadProgress.Verified(verifiedPath))
+            }
 
-        override fun cleanupOldUpdates() = Unit
+        override fun cleanupOldUpdates() {
+            cleanupCalls++
+            onCleanup?.invoke()
+        }
     }
 
     private class EmptyNoteRepo : NoteRepository {

@@ -1,6 +1,7 @@
 package com.ideary.app.presentation.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,11 +24,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ideary.app.R
 import com.ideary.app.core.model.Note
+import com.ideary.app.core.model.StreamFilter
 import com.ideary.app.presentation.theme.IdearyTheme
 
 /**
@@ -53,9 +57,21 @@ fun NoteStream(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     listState: LazyListState = rememberLazyListState(),
     isFilteredEmpty: Boolean = false,
-    onShare: (Note) -> Unit = {}
+    onShare: (Note) -> Unit = {},
+    onToggleCompleted: (Long) -> Unit = {},
+    onToggleArchive: (Note) -> Unit = {},
+    isArchiveView: Boolean = false,
+    selectedFilter: StreamFilter = StreamFilter.ALL
 ) {
     if (notes.isEmpty()) {
+        val (titleRes, subtitleRes) = when {
+            isFilteredEmpty -> R.string.empty_search_title to R.string.empty_search_subtitle
+            isArchiveView -> R.string.empty_archive_title to R.string.empty_archive_subtitle
+            selectedFilter == StreamFilter.TASKS -> R.string.empty_tasks_title to R.string.empty_tasks_subtitle
+            selectedFilter == StreamFilter.NOTES -> R.string.empty_notes_title to R.string.empty_notes_subtitle
+            else -> R.string.empty_stream_title to R.string.empty_stream_subtitle
+        }
+
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -68,27 +84,60 @@ fun NoteStream(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_lightbulb_outlined),
-                    contentDescription = null,
-                    modifier = Modifier.size(56.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                )
+                when {
+                    isArchiveView -> Icon(
+                        painter = painterResource(R.drawable.ic_archive_outlined),
+                        contentDescription = null,
+                        modifier = Modifier.size(52.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    )
+                    selectedFilter == StreamFilter.TASKS && !isFilteredEmpty -> Icon(
+                        painter = painterResource(R.drawable.ic_task_list_outlined),
+                        contentDescription = null,
+                        modifier = Modifier.size(52.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    )
+                    else -> Image(
+                        painter = painterResource(R.drawable.ic_ideary_logo),
+                        contentDescription = null,
+                        modifier = Modifier.size(56.dp)
+                    )
+                }
                 Text(
-                    text = stringResource(
-                        if (isFilteredEmpty) R.string.empty_search_title else R.string.empty_stream_title
-                    ),
+                    text = stringResource(titleRes),
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = stringResource(
-                        if (isFilteredEmpty) R.string.empty_search_subtitle else R.string.empty_stream_subtitle
-                    ),
+                    text = stringResource(subtitleRes),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                     textAlign = TextAlign.Center
+                )
+            }
+        }
+    } else if (isArchiveView) {
+        LazyColumn(
+            state = listState,
+            modifier = modifier.fillMaxSize(),
+            contentPadding = contentPadding,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(
+                items = notes,
+                key = { it.id }
+            ) { note ->
+                NoteCard(
+                    note = note,
+                    onTogglePin = { onTogglePin(note.id) },
+                    onCopy = { onCopy(note) },
+                    onShare = { onShare(note) },
+                    onDelete = { onDelete(note) },
+                    onLongClick = { onOpenDetail(note) },
+                    onToggleCompleted = { onToggleCompleted(note.id) },
+                    onToggleArchive = { onToggleArchive(note) },
+                    modifier = Modifier.animateItem()
                 )
             }
         }
@@ -110,7 +159,9 @@ fun NoteStream(
                         text = stringResource(R.string.section_pinned),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .semantics { heading() }
                     )
                 }
             }
@@ -126,6 +177,8 @@ fun NoteStream(
                     onShare = { onShare(note) },
                     onDelete = { onDelete(note) },
                     onLongClick = { onOpenDetail(note) },
+                    onToggleCompleted = { onToggleCompleted(note.id) },
+                    onToggleArchive = { onToggleArchive(note) },
                     modifier = Modifier.animateItem()
                 )
             }
@@ -136,7 +189,9 @@ fun NoteStream(
                         text = stringResource(R.string.section_recent),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
+                        modifier = Modifier
+                            .padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
+                            .semantics { heading() }
                     )
                 }
             }
@@ -152,6 +207,8 @@ fun NoteStream(
                     onShare = { onShare(note) },
                     onDelete = { onDelete(note) },
                     onLongClick = { onOpenDetail(note) },
+                    onToggleCompleted = { onToggleCompleted(note.id) },
+                    onToggleArchive = { onToggleArchive(note) },
                     modifier = Modifier.animateItem()
                 )
             }

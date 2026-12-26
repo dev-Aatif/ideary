@@ -151,6 +151,20 @@ class Tier5AdversarialHardeningTest {
             return 1
         }
 
+        override suspend fun toggleCompleted(id: Long): Int {
+            val current = notesMap[id] ?: return 0
+            notesMap[id] = current.copy(isCompleted = !current.isCompleted)
+            publish()
+            return 1
+        }
+
+        override suspend fun setArchivedState(id: Long, isArchived: Boolean): Int {
+            val current = notesMap[id] ?: return 0
+            notesMap[id] = current.copy(isArchived = isArchived)
+            publish()
+            return 1
+        }
+
         override suspend fun deleteNote(note: NoteEntity): Int = deleteNoteById(note.id)
 
         override suspend fun deleteNoteById(id: Long): Int {

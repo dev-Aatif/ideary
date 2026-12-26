@@ -6,7 +6,8 @@ A minimalist, offline-first Android application for friction-free idea capture u
 
 - **Instant Idea Capture:** Launches directly into the note stream with a chat-like bottom input bar and synchronized IME insets.
 - **300-Character Limit:** Real-time character counter (`count/300`) with strict validation and blank/whitespace-only rejection.
-- **Offline Local Persistence:** All notes are stored locally in a Room SQLite database (`IdearyDatabase`) with zero network permissions or external sync.
+- **Offline Local Persistence:** All notes and preferences are stored 100% offline in Room (`IdearyDatabase`) and Jetpack DataStore with zero cloud sync or telemetry.
+- **Optional GitHub Releases Updates:** `INTERNET` and `REQUEST_INSTALL_PACKAGES` are used solely for optional in-app update checks against GitHub Releases and verified APK installs (SHA-256 + signing certificate checks).
 - **Pinned-First Ordering:** Pinned notes remain at the top of the stream, ordered by creation timestamp descending (`is_pinned DESC, created_at DESC`).
 - **Quick Note Actions:** Three-dot options menu and long-press detail modal supporting **Pin**, **Copy**, and **Delete** (with **Undo**).
 - **Customization:** Settings sheet with `ThemeMode` (`SYSTEM`, `LIGHT`, `DARK`) and character counter visibility toggle persisted via Jetpack DataStore.

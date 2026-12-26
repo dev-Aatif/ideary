@@ -12,6 +12,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -37,6 +38,14 @@ interface UpdateHttpTransport {
 }
 
 /**
+ * Exception carrying an HTTP status code from [UpdateHttpTransport].
+ */
+class HttpStatusException(
+    val statusCode: Int,
+    message: String = "HTTP $statusCode while fetching update resource"
+) : IOException(message)
+
+/**
  * Production [UpdateHttpTransport] using [HttpURLConnection] with disabled automatic redirects,
  * strict HTTPS + host allowlist validation per hop, explicit timeouts, and bounded response sizes.
  */
@@ -47,7 +56,17 @@ class HttpsUrlConnectionTransport : UpdateHttpTransport {
         maxBytes: Int,
         headers: Map<String, String>
     ): String {
-        val connection = openValidatedConnection(url, isApiRequest = UpdateUrlValidator.isAllowedApiUrl(url), headers = headers, readTimeoutMs = API_READ_TIMEOUT_MS)
+        val connection = openValidatedConnection(
+            url,
+            isApiRequest = UpdateUrlValidator.isAllowedApiUrl(url),
+            headers = headers,
+            readTimeoutMs = API_READ_TIMEOUT_MS
+        )
+        val completionHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                runCatching { connection.disconnect() }
+            }
+        }
         return try {
             val contentLength = connection.contentLengthLong
             if (contentLength > maxBytes) {
@@ -70,6 +89,7 @@ class HttpsUrlConnectionTransport : UpdateHttpTransport {
                 out.toString(Charsets.UTF_8.name())
             }
         } finally {
+            completionHandle.dispose()
             connection.disconnect()
         }
     }
@@ -81,7 +101,17 @@ class HttpsUrlConnectionTransport : UpdateHttpTransport {
         maxBytes: Long,
         onProgress: suspend (bytesRead: Long, totalBytes: Long) -> Unit
     ): ByteArray {
-        val connection = openValidatedConnection(url, isApiRequest = false, headers = emptyMap(), readTimeoutMs = DOWNLOAD_READ_TIMEOUT_MS)
+        val connection = openValidatedConnection(
+            url,
+            isApiRequest = false,
+            headers = emptyMap(),
+            readTimeoutMs = DOWNLOAD_READ_TIMEOUT_MS
+        )
+        val completionHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                runCatching { connection.disconnect() }
+            }
+        }
         return try {
             val headerLength = connection.contentLengthLong
             val totalExpected = when {
@@ -113,6 +143,7 @@ class HttpsUrlConnectionTransport : UpdateHttpTransport {
             }
             digest.digest()
         } finally {
+            completionHandle.dispose()
             connection.disconnect()
         }
     }
@@ -125,7 +156,7 @@ class HttpsUrlConnectionTransport : UpdateHttpTransport {
     ): HttpURLConnection {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
-            val allowed = if (isApiRequest && hop == 0) {
+            val allowed = if (isApiRequest) {
                 UpdateUrlValidator.isAllowedApiUrl(currentUrl)
             } else {
                 UpdateUrlValidator.isAllowedDownloadUrl(currentUrl)
@@ -156,7 +187,7 @@ class HttpsUrlConnectionTransport : UpdateHttpTransport {
 
             if (status !in 200..299) {
                 conn.disconnect()
-                throw IOException("HTTP $status while fetching update resource")
+                throw HttpStatusException(status)
             }
             return conn
         }
@@ -207,6 +238,12 @@ class GitHubUpdateEngine(
             Result.success(available)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: HttpStatusException) {
+            if (e.statusCode == HttpURLConnection.HTTP_NOT_FOUND) {
+                Result.success(null)
+            } else {
+                Result.failure(e)
+            }
         } catch (t: Throwable) {
             Result.failure(t)
         }

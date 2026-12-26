@@ -782,6 +782,40 @@ class E2EScenarioHarness(
                     preferences = preferencesRepository.observePreferences().first()
                 )
             }
+            is MainUiIntent.ToggleInputMode -> {
+                _uiState.value = _uiState.value.copy(isTaskInputMode = !_uiState.value.isTaskInputMode)
+            }
+            is MainUiIntent.SetInputMode -> {
+                _uiState.value = _uiState.value.copy(isTaskInputMode = intent.isTask)
+            }
+            is MainUiIntent.SelectFilter -> {
+                _uiState.value = _uiState.value.copy(selectedFilter = intent.filter)
+            }
+            is MainUiIntent.SetArchiveView -> {
+                _uiState.value = _uiState.value.copy(
+                    isArchiveView = intent.active,
+                    isSearchActive = false,
+                    searchQuery = ""
+                )
+            }
+            is MainUiIntent.ToggleTaskCompleted -> {
+                noteRepository.toggleCompleted(intent.noteId)
+                _uiState.value = _uiState.value.copy(
+                    notes = noteRepository.observeNotes().first()
+                )
+            }
+            is MainUiIntent.ArchiveNote -> {
+                noteRepository.setArchived(intent.note.id, isArchived = true)
+                _uiState.value = _uiState.value.copy(
+                    notes = noteRepository.observeNotes().first()
+                )
+            }
+            is MainUiIntent.UnarchiveNote -> {
+                noteRepository.setArchived(intent.note.id, isArchived = false)
+                _uiState.value = _uiState.value.copy(
+                    notes = noteRepository.observeNotes().first()
+                )
+            }
             is MainUiIntent.CheckForUpdates,
             is MainUiIntent.StartUpdateDownload,
             is MainUiIntent.CancelUpdateDownload,

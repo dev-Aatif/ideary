@@ -33,6 +33,14 @@ interface NoteRepository {
     suspend fun createNote(content: String): Result<Note>
 
     /**
+     * Validates and creates a new note or task.
+     *
+     * @param content Raw text input.
+     * @param isTask True to create an actionable task, false for a standard idea note.
+     */
+    suspend fun createNote(content: String, isTask: Boolean): Result<Note> = createNote(content)
+
+    /**
      * Validates and updates the text content of an existing note while preserving its timestamp and pin state.
      *
      * @param id Note identifier.
@@ -49,6 +57,24 @@ interface NoteRepository {
      * @return [Result.success] if toggled, or [Result.failure] if note does not exist.
      */
     suspend fun togglePin(id: Long): Result<Unit>
+
+    /**
+     * Toggles the completed state of a task.
+     *
+     * @param id Note/task identifier.
+     * @return [Result.success] if toggled, or [Result.failure] if note does not exist.
+     */
+    suspend fun toggleCompleted(id: Long): Result<Unit> =
+        Result.failure(UnsupportedOperationException("toggleCompleted not implemented"))
+
+    /**
+     * Updates the archived state of a note or task.
+     *
+     * @param id Note/task identifier.
+     * @param isArchived True to move to archive, false to restore.
+     */
+    suspend fun setArchived(id: Long, isArchived: Boolean): Result<Unit> =
+        Result.failure(UnsupportedOperationException("setArchived not implemented"))
 
     /**
      * Deletes a note by its identifier.

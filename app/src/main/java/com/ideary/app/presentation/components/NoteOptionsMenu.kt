@@ -34,29 +34,56 @@ fun NoteOptionsMenu(
     onCopy: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
-    onShare: () -> Unit = {}
+    onShare: () -> Unit = {},
+    isTask: Boolean = false,
+    isCompleted: Boolean = false,
+    onToggleCompleted: () -> Unit = {},
+    isArchived: Boolean = false,
+    onToggleArchive: () -> Unit = {}
 ) {
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         modifier = modifier
     ) {
-        DropdownMenuItem(
-            text = {
-                Text(
-                    stringResource(
-                        if (isPinned) R.string.action_unpin_idea else R.string.action_pin_idea
+        if (isTask) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        stringResource(
+                            if (isCompleted) R.string.action_mark_undone else R.string.action_mark_done
+                        )
                     )
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    painter = painterResource(R.drawable.ic_push_pin_outlined),
-                    contentDescription = null
-                )
-            },
-            onClick = onTogglePin
-        )
+                },
+                leadingIcon = {
+                    Icon(
+                        painter = painterResource(
+                            if (isCompleted) R.drawable.ic_radio_button_unchecked else R.drawable.ic_check_circle_filled
+                        ),
+                        contentDescription = null
+                    )
+                },
+                onClick = onToggleCompleted
+            )
+        }
+        if (!isArchived) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        stringResource(
+                            if (isPinned) R.string.action_unpin_idea else R.string.action_pin_idea
+                        )
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_push_pin_outlined),
+                        contentDescription = null
+                    )
+                },
+                onClick = onTogglePin
+            )
+        }
         DropdownMenuItem(
             text = { Text(stringResource(R.string.action_copy_text)) },
             leadingIcon = {
@@ -76,6 +103,24 @@ fun NoteOptionsMenu(
                 )
             },
             onClick = onShare
+        )
+        DropdownMenuItem(
+            text = {
+                Text(
+                    stringResource(
+                        if (isArchived) R.string.action_unarchive else R.string.action_archive
+                    )
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    painter = painterResource(
+                        if (isArchived) R.drawable.ic_unarchive_outlined else R.drawable.ic_archive_outlined
+                    ),
+                    contentDescription = null
+                )
+            },
+            onClick = onToggleArchive
         )
         DropdownMenuItem(
             text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
